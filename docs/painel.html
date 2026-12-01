@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel UN5 Nativo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* Painel de oficina: faixa de status no topo, três pilares em colunas, bugs e marcos abaixo. */
+  --bg: #f4f2ee;
+  --surface: #ffffff;
+  --ink: #1d2230;
+  --muted: #5e6475;
+  --line: #dcd9d2;
+  --accent: #e8590c;
+  --ok: #2b8a3e;
+  --warn: #b7791f;
+  --bad: #c92a2a;
+  --idle: #868e96;
+  --display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14161d; --surface: #1c1f29; --ink: #eceae4; --muted: #a2a6b4; --line: #2e3240;
+    --accent: #ff7a33; --ok: #51cf66; --warn: #f2b84b; --bad: #ff6b6b; --idle: #8b919e;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14161d; --surface: #1c1f29; --ink: #eceae4; --muted: #a2a6b4; --line: #2e3240;
+  --accent: #ff7a33; --ok: #51cf66; --warn: #f2b84b; --bad: #ff6b6b; --idle: #8b919e;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--body); }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 48px; display: grid; gap: 28px; }
+header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; border-bottom: 3px solid var(--accent); padding-bottom: 14px; }
+h1 { font: 800 clamp(26px, 4vw, 38px)/1.05 var(--display); margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+h1 small { display: block; font: 500 14px/1.4 var(--body); color: var(--muted); letter-spacing: 0; margin-top: 6px; }
+.stamp { font: 500 13px var(--mono); color: var(--muted); text-align: right; }
+h2 { font: 600 20px/1.2 var(--display); margin: 0 0 12px; text-wrap: balance; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; gap: 2px; }
+.tile b { font: 600 28px/1.1 var(--mono); font-variant-numeric: tabular-nums; }
+.tile span { color: var(--muted); font-size: 13px; }
+.tile.goal b::after { content: attr(data-goal); font-size: 14px; color: var(--muted); margin-left: 6px; }
+.pillars { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.pillar { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: grid; gap: 12px; align-content: start; }
+.pillar header { border: 0; padding: 0; display: grid; gap: 6px; }
+.pillar h3 { font: 700 18px/1.2 var(--display); margin: 0; }
+.pillar p { margin: 0; color: var(--muted); font-size: 14px; }
+.bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+ol.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+ol.steps li { display: grid; grid-template-columns: 40px 1fr auto; gap: 8px; align-items: start; font-size: 14px; }
+ol.steps .n { font: 500 13px var(--mono); color: var(--muted); padding-top: 2px; }
+.pill { font: 600 11px/1 var(--body); text-transform: uppercase; letter-spacing: .04em; padding: 5px 8px; border-radius: 999px; white-space: nowrap; border: 1px solid currentColor; }
+.pill.done { color: var(--ok); }
+.pill.test { color: var(--accent); }
+.pill.next { color: var(--warn); }
+.pill.later { color: var(--idle); }
+.pill.open { color: var(--bad); }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; align-items: start; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th { text-align: left; font: 600 12px var(--body); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; padding: 0 8px 8px 0; border-bottom: 1px solid var(--line); }
+td { padding: 9px 8px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+td.sev { width: 6px; padding: 0; }
+td.sev i { display: block; width: 4px; min-height: 36px; border-radius: 2px; }
+.s-bad i { background: var(--bad); } .s-warn i { background: var(--warn); } .s-ok i { background: var(--ok); } .s-idle i { background: var(--idle); }
+.muted { color: var(--muted); }
+ul.timeline { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--line); display: grid; gap: 12px; }
+ul.timeline li { position: relative; font-size: 14px; }
+ul.timeline li::before { content: ""; position: absolute; left: -21px; top: 6px; width: 12px; height: 12px; border-radius: 50%; background: var(--surface); border: 2px solid var(--accent); }
+ul.timeline li.big::before { background: var(--accent); }
+ul.timeline b { font-weight: 600; }
+code { font: 500 13px var(--mono); background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+.next { border-left: 4px solid var(--accent); }
+.next ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+footer { color: var(--muted); font-size: 13px; }
+
+nav.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+nav.tabs a { font: 600 14px var(--body); color: var(--ink); text-decoration: none; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }
+nav.tabs a[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+nav.tabs a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.view[hidden] { display: none; }
+.view { display: grid; gap: 24px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.toolbar input[type=search] { font: 14px var(--body); padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); min-width: 200px; flex: 1; max-width: 320px; }
+.chip { font: 600 13px var(--body); padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--bg); }
+.summary { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; font-size: 14px; }
+.summary b { font: 600 22px var(--mono); font-variant-numeric: tabular-nums; margin-right: 4px; }
+.summary .bar { flex: 1; min-width: 160px; }
+.note { font-size: 13px; color: var(--muted); }
+.note.warn { color: var(--warn); }
+.group h3 { font: 700 16px/1.2 var(--display); margin: 8px 0 10px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.item { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--idle); border-radius: 10px; padding: 12px; display: grid; gap: 8px; }
+.item.ok { border-left-color: var(--ok); }
+.item.bug { border-left-color: var(--bad); }
+.item .name { font-weight: 600; }
+.item .meta { font-size: 12px; color: var(--muted); }
+.seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { flex: 1; font: 600 12px var(--body); padding: 6px 4px; background: var(--surface); color: var(--muted); border: 0; border-right: 1px solid var(--line); cursor: pointer; }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"][data-s="nao"] { background: var(--idle); color: #fff; }
+.seg button[aria-pressed="true"][data-s="ok"] { background: var(--ok); color: #fff; }
+.seg button[aria-pressed="true"][data-s="bug"] { background: var(--bad); color: #fff; }
+.seg button:disabled { cursor: default; }
+.item input[type=text] { font: 13px var(--body); padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); width: 100%; }
+.meter { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--ok); }
+.empty { color: var(--muted); font-size: 14px; }
+@media (prefers-reduced-motion: no-preference) { .bar i { transition: width .6s ease; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Painel UN5 Nativo<small>Naruto Shippuden: Ultimate Ninja 5 (PS2, PAL) recompilado para Windows x64</small></h1>
+  <div class="stamp">Atualizado em 24/11/2026<br>Referência: <code>SLES_556.05</code></div>
+</header>
+
+<nav class="tabs" aria-label="Seções do painel">
+  <a href="#painel" data-view="painel">Painel</a>
+  <a href="#personagens" data-view="personagens">Personagens</a>
+  <a href="#cenarios" data-view="cenarios">Cenários</a>
+</nav>
+
+<div class="view" id="v-painel">
+<section aria-labelledby="h-numeros">
+  <h2 id="h-numeros">Números de hoje</h2>
+  <div class="tiles">
+    <div class="tile goal"><b data-goal="/ 50">≈ 45–50</b><span>campos/s nas lutas (PAL)</span></div>
+    <div class="tile"><b>0</b><span>fechamentos por código faltando nas últimas sessões</span></div>
+    <div class="tile"><b>136</b><span>programas VU1 compilados</span></div>
+    <div class="tile"><b>5.868</b><span>pontos de entrada em <code>entries.txt</code></span></div>
+    <div class="tile"><b>435</b><span>unidades de C++ geradas da ISO</span></div>
+    <div class="tile"><b>≈ 2,5 min</b><span>build completo a partir da ISO (12 núcleos)</span></div>
+    <div class="tile"><b id="t-pers">–/60</b><span>personagens testados</span></div>
+    <div class="tile"><b id="t-cen">–/24</b><span>cenários testados</span></div>
+  </div>
+</section>
+
+<section aria-labelledby="h-pilares">
+  <h2 id="h-pilares">Os três pilares</h2>
+  <div class="pillars">
+
+    <article class="pillar">
+      <header>
+        <h3>1 · Modo batalha polido</h3>
+        <p>Free Battle estável, responsivo e sem travadas.</p>
+        <div class="bar" role="img" aria-label="2 de 6 etapas concluídas"><i style="width:33%"></i></div>
+      </header>
+      <ol class="steps">
+        <li><span class="n">1.1</span><span>Build gerado direto da ISO, só com os módulos de batalha</span><span class="pill done">feito</span></li>
+        <li><span class="n">1.2</span><span>VU1 gravados compilados a cada build</span><span class="pill done">feito</span></li>
+        <li><span class="n">1.3</span><span>Todos os golpes traduzidos a partir das tabelas de métodos do <code>BTL.BIN</code></span><span class="pill next">próxima</span></li>
+        <li><span class="n">1.4</span><span>Medição por quadro: EE, VU1, GS, áudio e latência do controle</span><span class="pill later">depois</span></li>
+        <li><span class="n">1.5</span><span>Travadas, shaders e "sombras" nos personagens</span><span class="pill later">depois</span></li>
+        <li><span class="n">1.6</span><span>Fluidez acima de 25 FPS sem mudar o tempo da luta</span><span class="pill later">estudo</span></li>
+      </ol>
+    </article>
+
+    <article class="pillar">
+      <header>
+        <h3>2 · Kit de personagens</h3>
+        <p>Skins, golpes e personagens novos, distribuídos como patch.</p>
+        <div class="bar" role="img" aria-label="2 de 5 etapas, 2 em andamento"><i style="width:55%"></i></div>
+      </header>
+      <ol class="steps">
+        <li><span class="n">2.1</span><span>Mapa do <code>DATA.CVM</code>: 3.551 arquivos CCS com nome, 94 códigos de personagem, extrator <code>kit-mods\cvm.py</code>. Falta: confirmar códigos e abrir o formato CCS</span><span class="pill next">em andamento</span></li>
+        <li><span class="n">2.2</span><span>Pasta <code>mods\</code> que substitui e acrescenta arquivos do disco na leitura (ordem alfabética das pastas, tamanhos do <code>gzlist</code>)</span><span class="pill done">feito</span></li>
+        <li><span class="n">2.3</span><span>Casas novas na grade: a seleção passou de 31 para 32 colunas sem tirar ninguém do lugar (a tela comporta até 50). O Kakashi clássico ocupa a casa de baixo; a de cima está livre para o próximo personagem</span><span class="pill done">feito</span></li>
+        <li><span class="n">2.4</span><span>Visualizador e exportador de modelos e animações</span><span class="pill later">depois</span></li>
+        <li><span class="n">2.5</span><span>Personagens novos: Kakashi clássico do UN3 com ficha convertida (<code>kit-mods\portar_lutador.py</code>): corpo, animações, moveset, acertos e dano; jutsus escolhidos em <code>mods\jutsus.txt</code>. Falta kunai, jutsu de cena e ultimate (código próprio do personagem)</span><span class="pill next">em andamento</span></li>
+      </ol>
+    </article>
+
+    <article class="pillar">
+      <header>
+        <h3>3 · Online</h3>
+        <p>Lutas pela internet entre duas pessoas com o mesmo build.</p>
+        <div class="bar" role="img" aria-label="0 de 4 etapas"><i style="width:4%"></i></div>
+      </header>
+      <ol class="steps">
+        <li><span class="n">3.1</span><span>Determinismo: mesmas entradas, mesmo estado em PCs diferentes</span><span class="pill later">depois</span></li>
+        <li><span class="n">3.2</span><span>Netplay por atraso (<i>lockstep</i>)</span><span class="pill later">depois</span></li>
+        <li><span class="n">3.3</span><span>Conexão P2P com relay e código de sala</span><span class="pill later">depois</span></li>
+        <li><span class="n">3.4</span><span>Rollback</span><span class="pill later">depois</span></li>
+      </ol>
+    </article>
+
+  </div>
+</section>
+
+<div class="cols">
+  <section class="card" aria-labelledby="h-bugs">
+    <h2 id="h-bugs">Bugs e pendências</h2>
+    <table>
+      <thead><tr><th></th><th>Problema</th><th>Situação</th></tr></thead>
+      <tbody>
+        <tr><td class="sev s-warn"><i></i></td><td>Kakashi clássico (UN3): sem kunai, jutsu de cena trava, ultimate com tela branca<br><span class="muted">Moveset, acertos e dano funcionam desde 24/11. As 3 funções próprias do clássico são substituídas pelas do Shippuden, que reagem a outros estados de golpe; a kunai depende de uma conferência pelo número 70 ainda não achada (ver <code>docs/ESTUDO-UN3.md</code>)</span></td><td><span class="pill next">em estudo</span></td></tr>
+        <tr><td class="sev s-ok"><i></i></td><td>Quedas de 50 para 30 quadros/s<br><span class="muted">Sessão de 22/11 (12 min, registro <code>[perf]</code> a cada segundo): média 49,95 quadros/s, nenhum VU1 interpretado, nenhuma parte do motor no limite durante a luta. Quedas só em menus e carregamentos. Resta: micro-engasgos de ~55 ms por segundo, provável ritmo do áudio</span></td><td><span class="pill done">estável</span></td></tr>
+        <tr><td class="sev s-ok"><i></i></td><td>"Farinha preta": sombra granulada em volta dos personagens<br><span class="muted">Causa: cor 1 e alpha 128 dos volumes de sombra interpolados em float; em alguns pixels a soma dos pesos dava 0,99999 e a conversão truncava para 0/127, perdendo o +1/−1. Corrigido com um viés antes da conversão, na GPU e no software; validado no jogo em 22/11</span></td><td><span class="pill done">corrigido</span></td></tr>
+        <tr><td class="sev s-idle"><i></i></td><td>Estalos no áudio<br><span class="muted">Não ouvidos na sessão de 22/11; a fila de som encosta em zero em alguns segundos, então seguimos de olho</span></td><td><span class="pill later">em observação</span></td></tr>
+        <tr><td class="sev s-ok"><i></i></td><td>Tela em linhas alternadas depois de especial ou ultimate<br><span class="muted">Um dos ultimates do Kankuro. Causa: o jogo grava dados no pacote logo depois do <code>XGKICK</code>, contando com o envio gradual do PS2. Corrigido com a temporização do envio, agora padrão; validado em luta em 19/11</span></td><td><span class="pill done">corrigido</span></td></tr>
+        <tr><td class="sev s-idle"><i></i></td><td>Filtro antitremulação do PS2 não reproduzido<br><span class="muted"><code>PMODE 0x7F67</code>: imagem fica mais nítida que o original</span></td><td><span class="pill later">opcional</span></td></tr>
+        <tr><td class="sev s-idle"><i></i></td><td>Master Mode fecha ao entrar<br><span class="muted">Módulo <code>ADV.BIN</code> fora do foco</span></td><td><span class="pill later">fora do foco</span></td></tr>
+        <tr><td class="sev s-ok"><i></i></td><td>Launcher não abria o jogo<br><span class="muted">Catálogo desatualizado por bug no <code>catalogo.ps1</code></span></td><td><span class="pill done">corrigido</span></td></tr>
+        <tr><td class="sev s-ok"><i></i></td><td>Launcher pedia a GPU de baixo consumo</td><td><span class="pill done">corrigido</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card" aria-labelledby="h-marcos">
+    <h2 id="h-marcos">Marcos</h2>
+    <ul class="timeline">
+      <li>Launcher Win32 portado; 13 + 15 testes passando</li>
+      <li>Runtime do ps2-web-recomp compila para Windows; <code>ps2run.exe</code> roda código MIPS</li>
+      <li>Boot, idioma, vídeo de abertura <span class="muted">(RPC manual do IOP e 19 construtores)</span></li>
+      <li>Tela de título, Mode Select e seleção de personagens <span class="muted">(módulos <code>MWo3</code>)</span></li>
+      <li>Build nativo no PC: de ~1 h para ~3 min</li>
+      <li class="big"><b>Primeira luta completa no Windows</b> <span class="muted">(<code>close()</code> do <code>ioman</code>)</span></li>
+      <li>136 VU1 compilados: jogo perto da velocidade cheia; resolução 2×</li>
+      <li>Projeto reorganizado para open source: README, LEGAL, CONTRIBUTING, docs</li>
+      <li>Build 100% a partir da ISO e VU1 automáticos, validado no Windows (~2,5 min)</li>
+      <li>Ultimates do Kankuro e Kakashi sem tela listrada <span class="muted">(temporização do <code>XGKICK</code>)</span></li>
+      <li>Save completo unificado; nada gravado no disco C:</li>
+      <li><code>DATA.CVM</code> aberto: galeria de retratos e tabela de códigos de personagem</li>
+      <li class="big"><b>Farinha preta vencida</b> <span class="muted">(22/11: captura F9 + simulação exata dos volumes de sombra)</span></li>
+      <li>Imagem em Full HD (3×) com redução suavizada e tela cheia por padrão; 50 quadros/s estáveis (22/11)</li>
+      <li>UN3 aberto e comparado: mesmo CVM, mesmo CCS (versão 291), mesmo módulo de batalha, mesmo esqueleto (22/11)</li>
+      <li>Pasta de mods completa: arquivos novos entram nas pastas do disco, com tamanho registrado; sondas e registro de leituras para depurar (22/11)</li>
+      <li class="big"><b>Primeiro personagem de outro jogo dentro do UN5</b> <span class="muted">(23/11: Kakashi clássico do UN3 com corpo e animações próprios, lutando ao lado do Kakashi Shippuden)</span></li>
+      <li>Estudo da ROM custom NSUN6: o moveset é dado, não código; mesmo formato de ficha de lutador no UN3 e no UN5; 1 MB livre aberto na memória para personagens portados (23/11)</li>
+      <li class="big"><b>Moveset do UN3 funcionando no UN5</b> <span class="muted">(24/11: ficha convertida com as regras tiradas dos 35 personagens que existem nos dois jogos; Kakashi clássico luta, acerta e dá dano; troca de jutsus por arquivo, até com o Fireball do Itachi)</span></li>
+      <li class="big"><b>Coluna nova na seleção de personagens</b> <span class="muted">(24/11: 32ª coluna aberta de primeira, Kakashi clássico numa casa própria e Zabuza de volta à dele)</span></li>
+    </ul>
+  </section>
+</div>
+
+<section class="card next" aria-labelledby="h-agora">
+  <h2 id="h-agora">Agora</h2>
+  <ol>
+    <li><b>Kakashi clássico (2.5)</b>: achar a segunda conferência da kunai; portar as 3 funções próprias do UN3 (jutsu de cena e ultimate), o que pede o recompilador aceitar código novo.</li>
+    <li><b>Medição por quadro (1.4)</b>: tempo de cada parte do motor em cada quadro, latência do controle e resumo no fim da sessão; ajuda a caçar os engasgos de ~55 ms.</li>
+    <li><b>Retrato e nome na casa nova</b>: hoje ela mostra o Naruto clássico; a casa de cima mostra o símbolo da Folha e fica livre para o próximo personagem.</li>
+    <li>Depois: tela 16:9 sem esticar; engasgos de ritmo (~55 ms); 4K quando o desenho na GPU for otimizado.</li>
+  </ol>
+</section>
+
+</div>
+
+<div class="view" id="v-personagens" hidden>
+  <section class="card">
+    <h2>Personagens do Free Battle</h2>
+    <p class="note">60 versões jogáveis: 45 personagens, 15 deles também em versão clássica (antes da passagem de tempo). Abaixo de cada nome estão os modos de despertar. Marque cada um ao testar e anote o que viu; dá para testar dois por luta, um de cada lado.</p>
+    <div class="summary" id="s-personagens"></div>
+  </section>
+  <div class="toolbar" id="f-personagens"></div>
+  <div id="l-personagens"></div>
+</div>
+
+<div class="view" id="v-cenarios" hidden>
+  <section class="card">
+    <h2>Cenários</h2>
+    <p class="note">Os 24 cenários do modo Versus. Marque cada um ao testar.</p>
+    <div class="summary" id="s-cenarios"></div>
+  </section>
+  <div class="toolbar" id="f-cenarios"></div>
+  <div id="l-cenarios"></div>
+</div>
+
+<p class="note" id="db-note" role="status"></p>
+
+<footer>Lista de personagens e cenários: Narutopedia (Naruto Shippūden: Ultimate Ninja 5), conferida com os textos do jogo. Fonte: <code>docs\ESTADO.md</code> e <code>docs\ROTEIRO.md</code> do projeto. Nenhum dado do jogo nesta página.</footer>
+<script>
+(() => {
+  const P = (g, n, m) => ({ g, n, m });
+  const PERSONAGENS = [
+    P('Konoha 11', 'Naruto Uzumaki', 'Demon Fox · One Tailed · Four Tailed'),
+    P('Konoha 11', 'Sasuke Uchiha', 'Curse Mark · Curse Mark Stage 2 · Flash Sword · Thunderclap'),
+    P('Konoha 11', 'Sakura Haruno', 'Rage · Medical'),
+    P('Konoha 11', 'Sai', 'Fast Brush · Super Brush'),
+    P('Konoha 11', 'Shikamaru Nara', 'Strategy'),
+    P('Konoha 11', 'Ino Yamanaka', 'Covered With Flowers · Blooming Flowers'),
+    P('Konoha 11', 'Chōji Akimichi', 'Expansion · Super Chōji · Super Expansion'),
+    P('Konoha 11', 'Kiba Inuzuka', 'Food Pills · Fanged Beast'),
+    P('Konoha 11', 'Shino Aburame', 'Beetle'),
+    P('Konoha 11', 'Hinata Hyūga', 'Byakugan · Guardian Dance'),
+    P('Konoha 11', 'Neji Hyūga', 'Byakugan'),
+    P('Konoha 11', 'Rock Lee', 'Loopy Fist · The Eight Gates'),
+    P('Konoha 11', 'Tenten', 'Ninja Tool · Tool Use'),
+    P('Areia', 'Gaara', 'Possession · Kazekage · Ultimate Defence'),
+    P('Areia', 'Temari', 'Fan Dance · Wind Robe'),
+    P('Areia', 'Kankurō', 'Dance · Show'),
+    P('Areia', 'Chiyo', 'Veteran · Puppet Mastery'),
+    P('Konoha: jōnin e outros', 'Kakashi Hatake', 'Mangekyō Sharingan'),
+    P('Konoha: jōnin e outros', 'Yamato', 'Secret Wood Style Jutsu'),
+    P('Konoha: jōnin e outros', 'Might Guy', 'The Eight Gates'),
+    P('Konoha: jōnin e outros', 'Asuma Sarutobi', 'Fist Strike'),
+    P('Konoha: jōnin e outros', 'Kurenai Yuhi', 'Haze Dance'),
+    P('Konoha: jōnin e outros', 'Shizune', 'Medical'),
+    P('Konoha: jōnin e outros', 'Anko Mitarashi', 'Ultimate · Curse Mark'),
+    P('Konoha: jōnin e outros', 'Konohamaru Sarutobi', 'Ultimate · Grandson'),
+    P('Konoha: jōnin e outros', 'Hanabi Hyūga', 'Ultimate · Byakugan'),
+    P('Hokages e Sannin', 'Hashirama Senju', 'Hokage'),
+    P('Hokages e Sannin', 'Tobirama Senju', 'Ultimate · Hokage'),
+    P('Hokages e Sannin', 'Hiruzen Sarutobi', 'Reaper Death Seal'),
+    P('Hokages e Sannin', 'Minato Namikaze', 'Ultimate · Flash'),
+    P('Hokages e Sannin', 'Jiraiya', 'Sannin'),
+    P('Hokages e Sannin', 'Orochimaru', 'Sannin'),
+    P('Hokages e Sannin', 'Tsunade', 'Sannin · Mitotic Regeneration'),
+    P('Akatsuki e vilões', 'Itachi Uchiha', 'Tsukuyomi'),
+    P('Akatsuki e vilões', 'Kisame Hoshigaki', 'Samehada'),
+    P('Akatsuki e vilões', 'Deidara', 'Sky Eagle'),
+    P('Akatsuki e vilões', 'Sasori', 'Hiruko · Poison · Human Puppet'),
+    P('Akatsuki e vilões', 'Kabuto Yakushi', 'Super Recovery'),
+    P('Akatsuki e vilões', 'Kimimaro', 'Curse Mark · Curse Mark Stage 2'),
+    P('Akatsuki e vilões', 'Sakon e Ukon', 'Curse Mark · Curse Mark Stage 2'),
+    P('Akatsuki e vilões', 'Tayuya', 'Curse Mark · Curse Mark Stage 2'),
+    P('Akatsuki e vilões', 'Kidōmaru', 'Curse Mark · Curse Mark Stage 2'),
+    P('Akatsuki e vilões', 'Jirōbō', 'Curse Mark · Curse Mark Stage 2'),
+    P('Akatsuki e vilões', 'Zabuza Momochi', 'Demon'),
+    P('Akatsuki e vilões', 'Haku', 'Ice Blade'),
+  ];
+  ['Naruto Uzumaki', 'Sasuke Uchiha', 'Sakura Haruno', 'Shikamaru Nara', 'Ino Yamanaka', 'Chōji Akimichi',
+   'Kiba Inuzuka', 'Shino Aburame', 'Hinata Hyūga', 'Neji Hyūga', 'Rock Lee', 'Tenten', 'Gaara', 'Temari', 'Kankurō']
+    .forEach(n => PERSONAGENS.push(P('Clássicos (antes da passagem de tempo)', n + ' (clássico)', 'versão clássica')));
+  const CENARIOS = [
+    'Konohagakure (dia)', 'Sunagakure (dia)', 'Five-Seal Barrier Cliff (dia)', 'Akatsuki Hideout (noite)',
+    'Land of Rivers Falls (dia)', 'Twilight Cliff (tarde)', 'Training Ground (dia)', 'Konohagakure Forest (dia)',
+    'Forest of Death (tarde)', 'Valley of the End (entardecer)', 'Konohagakure Gate (dia)', 'Sunagakure Gate (dia)',
+    'Great Naruto Bridge (dia)', 'Chūnin Exams Stadium (dia)', 'Tanzaku Town Outskirts (dia)', 'Moonlit Field (noite)',
+    'Blue Sky Plain (dia)', 'Mirage Desert (dia)', "Orochimaru's Hideout (dia)", "Foundation's Hideout",
+    'Altar of Orochi', 'Tenchi Bridge (dia)', 'Top of Lookout Tower (dia)', 'Tanzaku Town (tarde)',
+  ].map(n => ({ g: '', n, m: '' }));
+  const slug = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  PERSONAGENS.forEach(p => p.id = slug(p.n));
+  CENARIOS.forEach(c => c.id = slug(c.n));
+  const CAT = { personagens: PERSONAGENS, cenarios: CENARIOS };
+  const ROTULO = { nao: 'Não testado', ok: 'OK', bug: 'Com bug' };
+
+  const store = { personagens: {}, cenarios: {} };
+  const LS = 'painel-un5-testes';
+  try { Object.assign(store, JSON.parse(localStorage.getItem(LS) || '{}')); } catch (e) {}
+  let db = null, canWrite = true;
+  const note = document.getElementById('db-note');
+  const say = (t, warn) => { note.textContent = t; note.className = 'note' + (warn ? ' warn' : ''); };
+
+  const nodes = { personagens: {}, cenarios: {} };
+  const filtro = { personagens: { s: 'todos', q: '' }, cenarios: { s: 'todos', q: '' } };
+
+  function build(kind) {
+    const list = document.getElementById('l-' + kind);
+    const bar = document.getElementById('f-' + kind);
+    const q = document.createElement('input');
+    q.type = 'search'; q.placeholder = 'Buscar…'; q.setAttribute('aria-label', 'Buscar');
+    q.addEventListener('input', () => { filtro[kind].q = q.value.trim().toLowerCase(); apply(kind); });
+    bar.appendChild(q);
+    for (const [s, t] of [['todos', 'Todos'], ['nao', 'Não testados'], ['ok', 'OK'], ['bug', 'Com bug']]) {
+      const b = document.createElement('button');
+      b.className = 'chip'; b.textContent = t; b.dataset.s = s;
+      b.setAttribute('aria-pressed', String(s === 'todos'));
+      b.addEventListener('click', () => {
+        filtro[kind].s = s;
+        bar.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', String(c === b)));
+        apply(kind);
+      });
+      bar.appendChild(b);
+    }
+    const groups = {};
+    for (const it of CAT[kind]) {
+      if (!groups[it.g]) {
+        const sec = document.createElement('section'); sec.className = 'group';
+        if (it.g) { const h = document.createElement('h3'); h.textContent = it.g; sec.appendChild(h); }
+        const grid = document.createElement('div'); grid.className = 'grid'; sec.appendChild(grid);
+        list.appendChild(sec); groups[it.g] = { sec, grid };
+      }
+      const card = document.createElement('article'); card.className = 'item';
+      const nm = document.createElement('div'); nm.className = 'name'; nm.textContent = it.n; card.appendChild(nm);
+      if (it.m) { const mt = document.createElement('div'); mt.className = 'meta'; mt.textContent = it.m; card.appendChild(mt); }
+      const seg = document.createElement('div'); seg.className = 'seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Situação de ' + it.n);
+      const btns = {};
+      for (const s of ['nao', 'ok', 'bug']) {
+        const b = document.createElement('button'); b.dataset.s = s; b.textContent = ROTULO[s];
+        b.addEventListener('click', () => setItem(kind, it.id, { s }));
+        seg.appendChild(b); btns[s] = b;
+      }
+      card.appendChild(seg);
+      const inp = document.createElement('input'); inp.type = 'text'; inp.placeholder = 'Notas: erro, mapa, adversário…';
+      inp.setAttribute('aria-label', 'Notas de ' + it.n);
+      inp.addEventListener('change', () => setItem(kind, it.id, { n: inp.value.trim() }));
+      card.appendChild(inp);
+      groups[it.g].grid.appendChild(card);
+      nodes[kind][it.id] = { card, btns, inp, it, group: groups[it.g] };
+    }
+  }
+
+  function state(kind, id) { const v = store[kind][id] || {}; return { s: v.s || 'nao', n: v.n || '' }; }
+
+  function apply(kind) {
+    const f = filtro[kind];
+    const vis = new Map();
+    for (const id in nodes[kind]) {
+      const x = nodes[kind][id], st = state(kind, id);
+      const show = (f.s === 'todos' || st.s === f.s) && (!f.q || (x.it.n + ' ' + x.it.m + ' ' + st.n).toLowerCase().includes(f.q));
+      x.card.hidden = !show;
+      vis.set(x.group, (vis.get(x.group) || 0) + (show ? 1 : 0));
+    }
+    vis.forEach((n, g) => { g.sec.hidden = n === 0; });
+  }
+
+  function update() {
+    for (const kind of ['personagens', 'cenarios']) {
+      let ok = 0, bug = 0;
+      for (const id in nodes[kind]) {
+        const x = nodes[kind][id], st = state(kind, id);
+        if (st.s === 'ok') ok++; if (st.s === 'bug') bug++;
+        x.card.className = 'item' + (st.s === 'nao' ? '' : ' ' + st.s);
+        for (const s in x.btns) { x.btns[s].setAttribute('aria-pressed', String(s === st.s)); x.btns[s].disabled = !canWrite; }
+        x.inp.disabled = !canWrite;
+        if (document.activeElement !== x.inp) x.inp.value = st.n;
+      }
+      const total = CAT[kind].length, feitos = ok + bug;
+      const s = document.getElementById('s-' + kind);
+      s.replaceChildren();
+      const add = (b, t) => { const sp = document.createElement('span'); const bb = document.createElement('b'); bb.textContent = b; sp.append(bb, t); s.appendChild(sp); };
+      add(feitos + '/' + total, ' testados');
+      add(ok, ' OK');
+      add(bug, ' com bug');
+      const bar = document.createElement('div'); bar.className = 'bar';
+      bar.innerHTML = '<div class="meter" role="img"><i></i></div>';
+      bar.firstChild.setAttribute('aria-label', Math.round(100 * feitos / total) + '% testados');
+      bar.querySelector('i').style.width = (100 * feitos / total) + '%';
+      s.appendChild(bar);
+      const tile = document.getElementById(kind === 'personagens' ? 't-pers' : 't-cen');
+      if (tile) tile.textContent = feitos + '/' + total;
+      apply(kind);
+    }
+  }
+
+  const busy = {}, pending = {};
+  function setItem(kind, id, patch) {
+    if (!canWrite) return;
+    const cur = state(kind, id), next = Object.assign(cur, patch);
+    if (next.s === 'nao' && !next.n) delete store[kind][id]; else store[kind][id] = next;
+    try { localStorage.setItem(LS, JSON.stringify(store)); } catch (e) {}
+    update();
+    if (db) { pending[kind] = true; flush(kind); }
+  }
+  async function flush(kind) {
+    if (busy[kind] || !pending[kind]) return;
+    busy[kind] = true; pending[kind] = false;
+    try {
+      await db.doc('testes/' + kind).set({ itens: store[kind], atualizado: new Date().toISOString() });
+    } catch (e) {
+      if (e && e.code === 'invalid_argument') { canWrite = false; say('Só o dono do painel pode marcar os testes; você está vendo em modo leitura.'); update(); }
+      else say('Não consegui salvar agora (' + (e && e.code || 'erro') + '). A marcação ficou só neste navegador.', true);
+    }
+    busy[kind] = false;
+    if (pending[kind]) flush(kind);
+  }
+
+  function connect() {
+    if (!window.claude || !window.claude.use) { say('Marcações salvas só neste navegador.'); return; }
+    claude.use('db').then(d => {
+      if (!d) { say('Marcações salvas só neste navegador.'); return; }
+      db = d;
+      for (const kind of ['personagens', 'cenarios']) {
+        const timer = setTimeout(() => say('Ainda não consegui carregar as marcações salvas; tentando…', true), 10000);
+        db.doc('testes/' + kind).onSnapshot(snap => {
+          if (!snap.metadata.fromCache) { clearTimeout(timer); say('Marcações salvas no painel: aparecem em qualquer aparelho, e o Claude consegue lê-las.'); }
+          if (busy[kind] || pending[kind]) return;
+          if (snap.exists) { const d2 = snap.data(); store[kind] = JSON.parse(JSON.stringify((d2 && d2.itens) || {})); update(); }
+        }, e => { clearTimeout(timer); say('Conexão com as marcações caiu (' + e.code + '). Recarregue a página para tentar de novo.', true); });
+      }
+    }, () => say('Marcações salvas só neste navegador.'));
+  }
+
+  function route() {
+    const v = (location.hash || '#painel').slice(1);
+    const view = ['painel', 'personagens', 'cenarios'].includes(v) ? v : 'painel';
+    for (const id of ['painel', 'personagens', 'cenarios']) document.getElementById('v-' + id).hidden = id !== view;
+    document.querySelectorAll('nav.tabs a').forEach(a => { if (a.dataset.view === view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  }
+
+  build('personagens'); build('cenarios'); update();
+  window.addEventListener('hashchange', route); route();
+  connect();
+})();
+</script>
+</div>
+</body>
+</html>

@@ -1,0 +1,27 @@
+#include <winver.h>
+
+1 24 "launcher.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 0,1,7,2180
+PRODUCTVERSION 0,1,7,2180
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041604B0"
+    BEGIN
+      VALUE "CompanyName", "Naruto Native Launcher contributors"
+      VALUE "FileDescription", "Naruto Native Launcher"
+      VALUE "FileVersion", "0.1.7.2180"
+      VALUE "ProductName", "Naruto Native Launcher"
+      VALUE "ProductVersion", "0.1.7"
+      VALUE "LegalCopyright", "MIT License"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0416, 1200
+  END
+END

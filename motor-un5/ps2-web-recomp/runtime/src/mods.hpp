@@ -1,0 +1,24 @@
+#pragma once
+
+#include <cstdint>
+
+// Mods folder (PS2_MODS=<folder>): files there replace or join the files of the game's
+// DATA.CVM without touching the disc image. Each file in the folder is a game file under
+// its in-game name (e.g. 2kksbod1.ccs), stored as on the disc (gzip). The game keeps
+// each CVM folder as a table in memory (48-byte entries: size, sector, name); the runtime
+// points existing entries at the mod, or writes new entries into the table's free slots,
+// and serves the sectors from the mod file. Sectors come from an area the battle mode
+// never reads (a Master Mode scene file).
+namespace ps2 {
+struct Cpu;
+}
+
+namespace ps2::mods {
+
+void on_frame();
+
+// Called from probes (mods\sondas.txt): runs the mods' hooks at that address. True when
+// the address is one of them (the probe line is then left out of the log).
+bool on_probe(Cpu &c, std::uint32_t pc);
+
+}

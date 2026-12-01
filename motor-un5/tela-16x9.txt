@@ -1,0 +1,5 @@
+# Tela 16:9 (trazido do NUN5-Recomp). Enquanto este arquivo existir, o launcher e o
+# gravar-sessao ligam o --widescreen: a luta fica em 16:9 (o motor abre o campo de visao da
+# camera) e as telas 2D do jogo (titulo, menus, selecao de personagem) ficam em 4:3, como foram
+# desenhadas. Para jogar tudo em 4:3, renomeie este arquivo (por exemplo tela-16x9.txt.off)
+# e rode o construir.bat.

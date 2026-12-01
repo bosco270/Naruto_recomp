@@ -1,0 +1,83 @@
+# ── Dados do jogo e tudo o que é derivado deles: NUNCA publicar (veja LEGAL.md) ──
+dump_iso/
+dump_iso_outros/
+dump_iso_custom/
+dump_un3/
+dump_un4/
+*.iso
+*.ISO
+*.bin
+*.BIN
+*.cue
+*.elf
+SLES_*
+*.ps2
+*.state
+*.state.gz
+motor-un5/dados-locais/
+motor-un5/generated/
+motor-un5/generated-*/
+motor-un5/gravacao/
+motor-un5/mods/
+
+# ── Binários e builds ──
+build/
+build-*/
+dist/
+*.exe
+*.dll
+*.a
+*.lib
+*.o
+*.obj
+*.dylib
+
+# ── Ferramentas baixadas pelo construir.bat ──
+motor-un5/ferramentas/
+motor-un5/ps2-web-recomp/third_party/
+
+# ── Logs e capturas (contêm caminhos do seu PC ou imagens do jogo) ──
+*.log
+construir-log.txt
+construir-*-log.txt
+*.ppm
+*.jsonl
+quadros/
+
+# ── Prints dos relatos (imagens do jogo) ──
+relatos/prints/
+relatos/gravações/
+relatos/gravacoes/
+
+# ── Material antigo fora do projeto ──
+_descartado/
+
+# ── Diversos ──
+*.zip
+*.gz
+*.7z
+.env
+.env.*
+*.pem
+*.key
+.local-tools.json
+.idea/
+.vscode/
+__pycache__/
+.DS_Store
+Thumbs.db
+motor-un5/build-status.txt
+motor-un5/build-*-status.txt
+kit-mods/extraido/
+motor-un5/tmp/
+Windows/build/dados-usuario/
+pack_de_texturas/
+projeto_amigo/
+relatos/captura/
+relatos/captura-sombra/
+
+# Clone do parceiro (bosco270/NUN5-Recomp): repositorio proprio, push feito de la
+fork/
+
+# Patch de terceiros (PALtoNTSC, de outros autores): cada um baixa do autor
+motor-un5/patches/
