@@ -25,6 +25,8 @@ if not defined PS2_SCALE set "PS2_SCALE=3"
 rem pasta de mods (arquivos que substituem ou se juntam aos do DATA.CVM; fora do Git)
 if not defined PS2_MODS if exist "%M%mods" set "PS2_MODS=%M%mods"
 rem ajustes de memoria dos mods (mods\*.patch), como a vaga do Kakashi classico
+rem laboratorio de golpes (mods\laboratorio.txt): monta os arquivos de animacao com golpes de outros
+if defined PS2_MODS if exist "%PS2_MODS%\laboratorio.txt" call :laboratorio
 set "PATCHES="
 if defined PS2_MODS for %%p in ("%PS2_MODS%\*.patch") do call set PATCHES=%%PATCHES%% --patches "%%~fp"
 rem tela 16:9 (tela-16x9.txt, do NUN5-Recomp): FOV da camera + imagem esticada
@@ -38,3 +40,16 @@ echo Sessao encerrada. Programas VU1 gravados:
 dir /b "%G%\vu1" | find /c /v ""
 if exist "%G%\missing-code.txt" echo ATENCAO: o jogo achou codigo faltando (gravado em missing-code.txt)
 pause
+exit /b
+
+:laboratorio
+set "PY="
+for /d %%d in ("%LOCALAPPDATA%\Python\pythoncore-*") do if exist "%%~d\python.exe" set "PY="%%~d\python.exe""
+if not defined PY for /d %%d in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%~d\python.exe" set "PY="%%~d\python.exe""
+if not defined PY where py >nul 2>nul && set "PY=py -3"
+if not defined PY (
+  echo [laboratorio] Python nao encontrado: a receita mods\laboratorio.txt ficou de fora.
+  exit /b 0
+)
+%PY% "%M%..\kit-mods\laboratorio.py" "%PS2_MODS%" "%ISO%"
+exit /b 0

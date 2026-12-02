@@ -27,7 +27,11 @@ PUBLIC_LIST=(
  # kit de mods (só código: nenhum arquivo do jogo)
  'kit-mods/README.md','kit-mods/cvm.py','kit-mods/ccs.py','kit-mods/galeria.py',
  'kit-mods/portar_lutador.py','kit-mods/portar_codigo.py','kit-mods/religar.py',
- 'kit-mods/portar_custom.py','kit-mods/analisar_custom.py','kit-mods/novo_personagem.py','kit-mods/selecao.py',
+ 'kit-mods/portar_custom.py','kit-mods/animacao.py','kit-mods/laboratorio.py','kit-mods/analisar_custom.py','kit-mods/novo_personagem.py','kit-mods/selecao.py',
+ # Dear ImGui (MIT): o painel da ferramenta de golpes (F1)
+ *['motor-un5/ps2-web-recomp/third_party/imgui/'+f for f in ('LICENSE.txt','imconfig.h','imgui.h','imgui_internal.h','imgui.cpp',
+   'imgui_draw.cpp','imgui_tables.cpp','imgui_widgets.cpp','imstb_rectpack.h','imstb_textedit.h','imstb_truetype.h')],
+ 'docs/MAPA-FERRAMENTA.md',
  'kit-mods/dividir-arquivo.ps1','kit-mods/dividir-cvm-un3.bat','kit-mods/dividir-cvm-un5.bat','kit-mods/dividir-iso-custom.bat',
 )
 # Whole folders of source code, minus downloaded third-party binaries and caches.

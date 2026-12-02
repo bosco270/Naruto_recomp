@@ -1,6 +1,7 @@
 #include "window.hpp"
 
 #include "ps2/system.hpp"
+#include "ps2/painel.hpp"
 
 #include <SDL.h>
 #include <SDL_syswm.h>
@@ -168,6 +169,79 @@ void open_pad(int device) {
         }
 }
 
+// ---- ferramenta de golpes (F1, ou L3 + R3 no controle): com o painel aberto, mouse, teclado e
+// controle vao para ele e o jogo nao recebe nada.
+void alternar_painel() {
+    ps2::painel::alternar();
+    const bool full = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
+    // aberto: o painel desenha o proprio cursor
+    SDL_ShowCursor(ps2::painel::aberto() || full ? SDL_DISABLE : SDL_ENABLE);
+}
+
+float escala_mouse() {
+    int ww = 0, wh = 0, pw = 0, ph = 0;
+    SDL_GetWindowSize(g_window, &ww, &wh);
+#ifdef __APPLE__
+    SDL_Metal_GetDrawableSize(g_window, &pw, &ph);
+#else
+    SDL_GetWindowSizeInPixels(g_window, &pw, &ph);
+#endif
+    return ww > 0 ? static_cast<float>(pw) / static_cast<float>(ww) : 1.0f;
+}
+
+void evento_painel(const SDL_Event &e) {
+    using T = ps2::painel::Tecla;
+    switch (e.type) {
+    case SDL_MOUSEMOTION: {
+        const float k = escala_mouse();
+        ps2::painel::mouse(static_cast<float>(e.motion.x) * k, static_cast<float>(e.motion.y) * k);
+        break;
+    }
+    case SDL_MOUSEBUTTONDOWN:
+    case SDL_MOUSEBUTTONUP: {
+        const int b = e.button.button == SDL_BUTTON_LEFT ? 0 : e.button.button == SDL_BUTTON_RIGHT ? 1 : e.button.button == SDL_BUTTON_MIDDLE ? 2 : -1;
+        if (b >= 0) ps2::painel::mouse_botao(b, e.type == SDL_MOUSEBUTTONDOWN);
+        break;
+    }
+    case SDL_MOUSEWHEEL: ps2::painel::roda(static_cast<float>(e.wheel.x), static_cast<float>(e.wheel.y)); break;
+    case SDL_TEXTINPUT: ps2::painel::texto(e.text.text); break;
+    case SDL_KEYDOWN:
+    case SDL_KEYUP: {
+        const bool d = e.type == SDL_KEYDOWN;
+        switch (e.key.keysym.scancode) {
+        case SDL_SCANCODE_TAB: ps2::painel::tecla(T::Tab, d); break;
+        case SDL_SCANCODE_LEFT: ps2::painel::tecla(T::Esquerda, d); break;
+        case SDL_SCANCODE_RIGHT: ps2::painel::tecla(T::Direita, d); break;
+        case SDL_SCANCODE_UP: ps2::painel::tecla(T::Cima, d); break;
+        case SDL_SCANCODE_DOWN: ps2::painel::tecla(T::Baixo, d); break;
+        case SDL_SCANCODE_PAGEUP: ps2::painel::tecla(T::PageUp, d); break;
+        case SDL_SCANCODE_PAGEDOWN: ps2::painel::tecla(T::PageDown, d); break;
+        case SDL_SCANCODE_HOME: ps2::painel::tecla(T::Home, d); break;
+        case SDL_SCANCODE_END: ps2::painel::tecla(T::End, d); break;
+        case SDL_SCANCODE_RETURN:
+        case SDL_SCANCODE_KP_ENTER: ps2::painel::tecla(T::Enter, d); break;
+        case SDL_SCANCODE_ESCAPE: ps2::painel::tecla(T::Escape, d); break;
+        case SDL_SCANCODE_BACKSPACE: ps2::painel::tecla(T::Backspace, d); break;
+        case SDL_SCANCODE_DELETE: ps2::painel::tecla(T::Delete, d); break;
+        case SDL_SCANCODE_LCTRL:
+        case SDL_SCANCODE_RCTRL: ps2::painel::tecla(T::Ctrl, d); break;
+        case SDL_SCANCODE_LSHIFT:
+        case SDL_SCANCODE_RSHIFT: ps2::painel::tecla(T::Shift, d); break;
+        case SDL_SCANCODE_LALT:
+        case SDL_SCANCODE_RALT: ps2::painel::tecla(T::Alt, d); break;
+        case SDL_SCANCODE_A: ps2::painel::tecla(T::A, d); break;
+        case SDL_SCANCODE_C: ps2::painel::tecla(T::C, d); break;
+        case SDL_SCANCODE_V: ps2::painel::tecla(T::V, d); break;
+        case SDL_SCANCODE_X: ps2::painel::tecla(T::X, d); break;
+        case SDL_SCANCODE_Z: ps2::painel::tecla(T::Z, d); break;
+        default: break;
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
 void poll_port(int port) {
     static bool plugged[2] = {};
     SDL_GameController *pad = g_pads[port];
@@ -178,7 +252,8 @@ void poll_port(int port) {
     std::uint16_t pressed = 0;
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
-    if (port == 0) {
+    const bool painel = port == 0 && ps2::painel::aberto();
+    if (port == 0 && !painel) {
         const Uint8 *keys = SDL_GetKeyboardState(nullptr);
         for (const KeyBinding &b : kKeys)
             if (keys[b.key]) pressed |= b.button;
@@ -203,6 +278,19 @@ void poll_port(int port) {
         rx = axis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
         ry = axis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
     }
+    if (port == 0 && pad) {
+        // L3 + R3 juntos abrem e fecham o painel pelo controle
+        static bool combo = false;
+        const bool agora = (pressed & (kL3 | kR3)) == (kL3 | kR3);
+        if (agora && !combo) alternar_painel();
+        combo = agora;
+    }
+    if (port == 0 && ps2::painel::aberto()) {
+        ps2::painel::controle(pressed);
+        pressed = 0;
+        l2 = r2 = 0xFF;
+        lx = ly = rx = ry = 0x80;
+    }
     rumble(port);
     static std::uint64_t last[2] = {~0ull, ~0ull};
     const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
@@ -222,12 +310,14 @@ void poll() {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) ps2::halt("window closed");
+        if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F1 && !e.key.repeat) alternar_painel();
+        else if (ps2::painel::aberto()) evento_painel(e);
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F9 && !e.key.repeat) ps2::arm_capture();
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F8 && !e.key.repeat) ps2::request_memory_snapshot();
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat) {
             const bool full = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
             SDL_SetWindowFullscreen(g_window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
-            SDL_ShowCursor(full ? SDL_ENABLE : SDL_DISABLE);
+            SDL_ShowCursor(full && !ps2::painel::aberto() ? SDL_ENABLE : SDL_DISABLE);
         }
         if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && g_gpu_present) {
             int w = 0, h = 0;

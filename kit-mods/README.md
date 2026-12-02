@@ -88,3 +88,17 @@ arquivos novos (o motor tira de lá arquivos que só o Master Mode usa, veja `kS
   (no Tobi ficava pedindo os jutsus 216 e 217, que não existem no UN5).
 - **Ainda não:** o ultimate do Tobi não sai no triângulo + bolinha; o Iruka arremessa 1 kunai no chão
   em vez de 3 (no modo especial vão as 3).
+
+## Laboratório de golpes (golpes de outros personagens)
+
+O jogo só acha a animação de um golpe dentro do arquivo do próprio personagem (`2???bod1.ccs`).
+O laboratório coloca lá as animações que você escolher:
+
+1. Escreva em `motor-un5\mods\laboratorio.txt`, uma linha por personagem: `kkw: ANM_pnrwkcn10`
+   (quem recebe, dois-pontos, os nomes das animações; o dono sai do nome: `pnrw` = Naruto Shippuden).
+2. Abra pelo `gravar-sessao.bat`: ele monta o arquivo sozinho a partir da sua ISO (só quando a receita muda).
+3. Na luta, F1 → coluna **Animação** de um golpe → escolha a animação (a busca aceita `nrw`, `pnc`...).
+   Vale na hora; o **Salvar** guarda para as próximas lutas (a receita precisa continuar na pasta).
+
+Evite animações com clone (ex.: `ANM_pnrwkcn30`): elas usam o esqueleto do clone, que o outro não tem.
+Na mão, para uma animação só: `python kit-mods\animacao.py --destino ... --origem ... --anim ... --saida ...`.

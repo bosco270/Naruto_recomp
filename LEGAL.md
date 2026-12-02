@@ -34,6 +34,7 @@ O `.gitignore` já bloqueia essas pastas. Antes de publicar, rode `python script
 
 - **Naruto Native Launcher (macOS), licença MIT.** Este projeto começou como uma cópia desse código. A licença MIT permite copiar, modificar e redistribuir, desde que o aviso de copyright e a própria licença acompanhem o código. Por isso o arquivo [LICENSE](LICENSE) foi mantido como está. O motor jogável daquele projeto dependia de um pipeline privado do autor, que **não** foi usado aqui: o nosso motor foi gerado do zero com o ps2-web-recomp público. O código macOS (Swift/AppKit) foi retirado; uma cópia está em `_descartado\`, fora do repositório.
 - **[ps2-web-recomp](https://github.com/snuri00/ps2-web-recomp), © 2026 Samir Nuri, licença MIT.** O código em `motor-un5\ps2-web-recomp` é uma cópia do commit `d8a0a45` com as nossas alterações (o histórico do Git mostra cada uma; as principais estão em `docs\ARQUITETURA.md`). O `LICENSE` original está na pasta e deve continuar lá. O próprio ps2-web-recomp orienta a manter local o C++ gerado e os binários.
+- **[Dear ImGui](https://github.com/ocornut/imgui), © 2014-2025 Omar Cornut, licença MIT.** Versão 1.91.9b em `motor-un5\ps2-web-recomp\third_party\imgui`, usada no painel da ferramenta de golpes (F1). O `LICENSE.txt` original está na pasta.
 - **Play!, licença BSD de 2 cláusulas.** As tabelas VLC do decodificador MPEG (`runtime/src/ipu/tables.hpp`) vêm do Play!. O aviso está em `runtime/src/ipu/NOTICE` e deve ser mantido.
 
 ## Componentes de terceiros

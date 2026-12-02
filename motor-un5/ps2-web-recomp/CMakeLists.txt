@@ -68,8 +68,18 @@ add_library(ps2runtime STATIC
     runtime/src/iop/io.cpp
     runtime/src/iop/cdvd.cpp
     runtime/src/iop/sif.cpp
-    runtime/src/iop/cdvdfsv.cpp)
+    runtime/src/iop/cdvdfsv.cpp
+    runtime/src/painel/painel.cpp
+    third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp)
 target_include_directories(ps2runtime PUBLIC runtime/include)
+# Dear ImGui (MIT, third_party/imgui): o painel da ferramenta de golpes (F1)
+target_include_directories(ps2runtime PRIVATE third_party/imgui)
+target_compile_definitions(ps2runtime PRIVATE IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS)
+set_source_files_properties(third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp PROPERTIES COMPILE_OPTIONS "-w")
 target_include_directories(ps2runtime PRIVATE recomp)
 target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
 
@@ -88,7 +98,7 @@ if(EMSCRIPTEN OR EXISTS "${PS2_WGPU_LIB}")
     add_custom_command(OUTPUT "${PS2_BLIT_WGSL}"
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
         DEPENDS runtime/src/gs/gpu/blit.wgsl cmake/embed.cmake)
-    target_sources(ps2runtime PRIVATE runtime/src/gs/gpu/gpu.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}")
+    target_sources(ps2runtime PRIVATE runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/painel_gpu.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}")
     target_compile_definitions(ps2runtime PUBLIC PS2_GPU)
     if(EMSCRIPTEN)
         target_compile_options(ps2runtime PUBLIC --use-port=emdawnwebgpu)
