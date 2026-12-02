@@ -21,4 +21,9 @@ void on_frame();
 // the address is one of them (the probe line is then left out of the log).
 bool on_probe(Cpu &c, std::uint32_t pc);
 
+// Painel (F1): look at the mods folder again on the next frame. A file that changed is served
+// from a new copy and one that left gives the game its own file back; the game sees it the
+// next time it loads that file (back to character select and pick again). Any thread.
+void recarregar();
+
 }

@@ -25,7 +25,26 @@ Nada do jogo fica neste arquivo: tudo é lido da SUA cópia na hora.
 import argparse, gzip, io, os, struct, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ccs import sections  # noqa: E402
+from ccs import sections as _secoes_estritas  # noqa: E402,F401
+
+
+def sections(data):
+    """Como ccs.sections, mas sem parar num trecho que não segue o padrão (o modelo de alguns
+    personagens, como o Shikamaru Shippuden, tem dados fora das seções): procura a próxima
+    seção 0xCCCC e continua. Os bytes do meio ficam como estão (montar copia por posição)."""
+    p, n = 0, len(data)
+    while p + 8 <= n:
+        kind, words = struct.unpack_from('<II', data, p)
+        if (kind >> 16) == 0xCCCC and p + 8 + words * 4 <= n:
+            yield kind, p, data[p + 8:p + 8 + words * 4]
+            p += 8 + words * 4
+            continue
+        p += 4
+        while p + 8 <= n:
+            kind, words = struct.unpack_from('<II', data, p)
+            if (kind >> 16) == 0xCCCC and (kind & 0xFFFF) and p + 8 + words * 4 <= n:
+                break
+            p += 4
 
 ANIM, OSSO, POSE = 0xCCCC0700, 0xCCCC0A00, 0xCCCC2000
 
@@ -79,6 +98,32 @@ def ids_da_secao(k, b):
             i += 2 + sz
         return pos
     sys.exit(f'Seção inesperada no bloco da animação: {k:#x}')
+
+
+def situacao(src, anim, codigo):
+    """Quanto da animação chega no outro personagem:
+    'ok'     só o corpo (esqueleto comum; o rastro do golpe, ?kiseki, não conta);
+    'clone'  usa também o esqueleto de um clone (2???bsn): o clone não aparece no outro;
+    'objeto' usa também uma peça (kunai, arma, efeito): a peça não aparece no outro;
+    'nao'    tem um formato que o transplante ainda não conhece: não dá para levar."""
+    try:
+        usados = set()
+        for k, _, b in src.bloco(anim):
+            for p in ids_da_secao(k, b):
+                fi = src.nome(struct.unpack_from('<I', b, p)[0])[1]
+                if fi:  # o arquivo 0 é a pasta raiz (vazio ou \\ps2dev2\...)
+                    usados.add(src.files[fi].split(b'\0')[0].lower())
+    except SystemExit:
+        return 'nao'
+    resultado = 'ok'
+    for c in usados:
+        base = c.replace(b'/', b'\\').rsplit(b'\\', 1)[-1]
+        if not c.strip() or b'2cmn' in c or b'\\anm' in c or b'kiseki' in base or base == f'2{codigo}bod1.max'.encode():
+            continue
+        if b'bsn' in base:
+            return 'clone'
+        resultado = 'objeto'
+    return resultado
 
 
 def transplantar(dst, src, anim):

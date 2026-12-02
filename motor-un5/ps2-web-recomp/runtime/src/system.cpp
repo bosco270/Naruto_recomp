@@ -34,6 +34,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <map>
+#include <set>
 #include <fstream>
 #include <cstdlib>
 #include <iterator>
@@ -155,15 +158,90 @@ void time_frames() {
     }
 }
 
+// Patch files: the ones given with --patches, and (on a reload) every *.patch in the mods folder.
+// The painel F1 asks for a reload after saving abilities: the list is read again on the next
+// frame, and the boot lines (place 0) of a new or changed file are written at once.
+struct PatchFile {
+    std::filesystem::file_time_type when{};
+    std::uintmax_t size = 0;
+};
+std::vector<std::string> g_patch_paths;
+std::map<std::string, PatchFile> g_patch_seen;
+std::atomic<bool> g_patch_reload{false};
+
+std::string patch_key(const std::string &path) {
+    std::string k = std::filesystem::path(path).lexically_normal().string();
+    for (char &c : k) c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return k;
+}
+
+bool read_patch_file(const std::string &path, std::vector<Patch> &out) {
+    std::FILE *f = std::fopen(path.c_str(), "r");
+    if (!f) return false;
+    // one patch per line: place (0 = at boot, 1 = every frame), address, bytes, value; # starts a comment
+    char line[256];
+    while (std::fgets(line, sizeof line, f)) {
+        unsigned place = 0, bytes = 0;
+        unsigned long address = 0;
+        unsigned long long value = 0;
+        if (line[0] == '#') continue;
+        if (std::sscanf(line, "%u %lx %u %llx", &place, &address, &bytes, &value) != 4) continue;
+        out.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
+    }
+    std::fclose(f);
+    return true;
+}
+
+void write_patch(const Patch &p) {
+    switch (p.bytes) {
+    case 1: st8(p.address, static_cast<std::uint8_t>(p.value)); break;
+    case 2: st16(p.address, static_cast<std::uint16_t>(p.value)); break;
+    case 4: st32(p.address, static_cast<std::uint32_t>(p.value)); break;
+    default: st64(p.address, p.value); break;
+    }
+}
+
+void reload_patches() {
+    std::vector<std::string> paths = g_patch_paths;
+    std::set<std::string> keys;
+    for (const std::string &p : paths) keys.insert(patch_key(p));
+    if (const char *dir = std::getenv("PS2_MODS"); dir && *dir) {
+        std::error_code ec;
+        std::vector<std::string> found;
+        for (const auto &it : std::filesystem::directory_iterator(dir, ec)) {
+            std::string ext = it.path().extension().string();
+            for (char &c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (ext == ".patch" && it.is_regular_file(ec)) found.push_back(it.path().string());
+        }
+        std::sort(found.begin(), found.end());
+        for (const std::string &p : found)
+            if (keys.insert(patch_key(p)).second) paths.push_back(p);
+    }
+    std::vector<Patch> all;
+    std::size_t changed = 0;
+    for (const std::string &path : paths) {
+        std::vector<Patch> lines;
+        if (!read_patch_file(path, lines)) continue;
+        std::error_code ec;
+        const PatchFile now{std::filesystem::last_write_time(path, ec), std::filesystem::file_size(path, ec)};
+        PatchFile &seen = g_patch_seen[patch_key(path)];
+        if (seen.when != now.when || seen.size != now.size) {
+            seen = now;
+            ++changed;
+            for (const Patch &p : lines)
+                if (p.place == 0) write_patch(p);
+        }
+        all.insert(all.end(), lines.begin(), lines.end());
+    }
+    g_options.patches = std::move(all);
+    std::fprintf(stderr, "[patches] relidos: %zu ajuste(s), %zu arquivo(s) novo(s) ou mudado(s)\n", g_options.patches.size(), changed);
+}
+
 void apply_patches(bool boot) {
+    if (!boot && g_patch_reload.exchange(false)) reload_patches();
     for (const Patch &p : g_options.patches) {
         if (boot ? p.place == 1 : p.place == 0) continue;
-        switch (p.bytes) {
-        case 1: st8(p.address, static_cast<std::uint8_t>(p.value)); break;
-        case 2: st16(p.address, static_cast<std::uint16_t>(p.value)); break;
-        case 4: st32(p.address, static_cast<std::uint32_t>(p.value)); break;
-        default: st64(p.address, p.value); break;
-        }
+        write_patch(p);
     }
 }
 
@@ -707,22 +785,16 @@ void request_memory_snapshot() { g_snapshot_requests.fetch_add(1, std::memory_or
 
 bool screen_wide() { return g_options.widescreen && g_screen_wide.load(std::memory_order_relaxed); }
 
+void reload_patches_later() { g_patch_reload.store(true); }
+
 bool load_patches(const std::string &path) {
-    std::FILE *f = std::fopen(path.c_str(), "r");
-    if (!f) return false;
-    // one patch per line: place (0 = at boot, 1 = every frame), address, bytes, value; # starts a comment
-    char line[256];
-    std::size_t count = 0;
-    while (std::fgets(line, sizeof line, f)) {
-        unsigned place = 0, bytes = 0;
-        unsigned long address = 0;
-        unsigned long long value = 0;
-        if (line[0] == '#') continue;
-        if (std::sscanf(line, "%u %lx %u %llx", &place, &address, &bytes, &value) != 4) continue;
-        g_options.patches.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
-        ++count;
-    }
-    std::fclose(f);
+    std::vector<Patch> lines;
+    if (!read_patch_file(path, lines)) return false;
+    const std::size_t count = lines.size();
+    g_options.patches.insert(g_options.patches.end(), lines.begin(), lines.end());
+    g_patch_paths.push_back(path);
+    std::error_code ec;
+    g_patch_seen[patch_key(path)] = {std::filesystem::last_write_time(path, ec), std::filesystem::file_size(path, ec)};
     std::fprintf(stderr, "[patches] %zu ajuste(s) de memoria de %s\n", count, path.c_str());
     return true;
 }

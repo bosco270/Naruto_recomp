@@ -26,7 +26,8 @@ rem pasta de mods (arquivos que substituem ou se juntam aos do DATA.CVM; fora do
 if not defined PS2_MODS if exist "%M%mods" set "PS2_MODS=%M%mods"
 rem ajustes de memoria dos mods (mods\*.patch), como a vaga do Kakashi classico
 rem laboratorio de golpes (mods\laboratorio.txt): monta os arquivos de animacao com golpes de outros
-if defined PS2_MODS if exist "%PS2_MODS%\laboratorio.txt" call :laboratorio
+rem (o painel F1 tambem monta com o jogo aberto, pela variavel PS2_LAB)
+if defined PS2_MODS call :laboratorio
 set "PATCHES="
 if defined PS2_MODS for %%p in ("%PS2_MODS%\*.patch") do call set PATCHES=%%PATCHES%% --patches "%%~fp"
 rem tela 16:9 (tela-16x9.txt, do NUN5-Recomp): FOV da camera + imagem esticada
@@ -51,5 +52,6 @@ if not defined PY (
   echo [laboratorio] Python nao encontrado: a receita mods\laboratorio.txt ficou de fora.
   exit /b 0
 )
+set "PS2_LAB=%PY% "%M%..\kit-mods\laboratorio.py" "%PS2_MODS%" "%ISO%""
 %PY% "%M%..\kit-mods\laboratorio.py" "%PS2_MODS%" "%ISO%"
 exit /b 0

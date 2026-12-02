@@ -141,6 +141,8 @@ bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uin
 bool parse_press(const std::string &spec, Press &press);
 bool parse_axis(const std::string &spec, AxisPress &press);
 bool load_patches(const std::string &path);
+// painel F1: read the patch files again on the next frame (also new *.patch in PS2_MODS)
+void reload_patches_later();
 double gpu_busy_ms();
 // Thread de desenho, totais desde o inicio: montagem dos lotes na CPU, envio a GPU, espera pela
 // imagem da tela e esperas bloqueantes pela GPU (ms), mais contagens. Usado na linha [perf].

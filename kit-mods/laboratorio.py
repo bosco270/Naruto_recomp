@@ -19,7 +19,7 @@ Lê os arquivos da SUA ISO; nada do jogo fica neste script.
 import hashlib, os, re, struct, sys, zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from animacao import Ccs, transplantar, montar, compactar  # noqa: E402
+from animacao import Ccs, transplantar, montar, compactar, situacao  # noqa: E402
 from cvm import iso_files, SECTOR  # noqa: E402
 
 
@@ -53,19 +53,161 @@ def arquivos_da_iso(iso, quero):
 
 
 def buscar(data, quero):
+    """quero = nomes pedidos, ou None para todos os 2???bod1 (menos o esqueleto comum)."""
+    todos = quero is None
     achados, pos = {}, data.find(b'\x1f\x8b\x08\x08')
-    while pos >= 0 and len(achados) < len(quero):
+    while pos >= 0 and (todos or len(achados) < len(quero)):
         fim = data.find(b'\0', pos + 10, pos + 80)
         if fim > 0:
             nome = data[pos + 10:fim].decode('latin1').lower().rsplit('.', 1)[0]
-            if nome in quero and nome not in achados:
+            pedido = re.fullmatch(r'2[0-9a-z]{3}bod1', nome) and nome != '2cmnbod1' if todos else nome in quero
+            if pedido and nome not in achados:
                 d = zlib.decompressobj(-15)
                 achados[nome] = d.decompress(data[fim + 1:fim + 1 + 16 * 1024 * 1024])
         pos = data.find(b'\x1f\x8b\x08\x08', pos + 4)
-    falta = set(quero) - set(achados)
+    falta = set() if todos else set(quero) - set(achados)
     if falta:
         sys.exit('Não achei na ISO: ' + ', '.join(sorted(falta)))
     return achados
+
+
+def portados(mods):
+    """Códigos dos personagens portados (mods/personagens.txt): os arquivos deles não estão na ISO."""
+    caminho = os.path.join(mods, 'personagens.txt')
+    if not os.path.exists(caminho):
+        return set()
+    cods = set()
+    for linha in open(caminho, encoding='utf-8', errors='replace'):
+        partes = linha.split('#', 1)[0].split()
+        if partes:
+            cods.add(partes[0].lower())
+    return cods
+
+
+def base_portada(mods, nome, cods):
+    """Arquivo intacto de um personagem portado, ou None para quem vem da ISO. Na primeira vez guarda
+    uma cópia do arquivo dele em mods/guardado/laboratorio, para nunca montar em cima de uma montagem."""
+    if nome[1:4] not in cods:
+        return None
+    guardado = os.path.join(mods, 'guardado', 'laboratorio', nome + '.ccs')
+    if not os.path.exists(guardado):
+        atual = os.path.join(mods, nome + '.ccs')
+        if not os.path.exists(atual):
+            sys.exit(f'[laboratorio] não achei {atual} (personagem portado)')
+        os.makedirs(os.path.dirname(guardado), exist_ok=True)
+        with open(atual, 'rb') as f, open(guardado, 'wb') as g:
+            g.write(f.read())
+    d = open(guardado, 'rb').read()
+    return zlib.decompressobj(31).decompress(d) if d[:2] == b'\x1f\x8b' else d
+
+
+def catalogar(mods, iso):
+    """mods/laboratorio-catalogo.txt: de cada personagem, as animações que não chegam inteiras em
+    outro (clone, objeto) ou que não dá para levar. O painel (F1) usa para avisar antes da troca.
+    Feito uma vez só (lê o DATA.CVM inteiro); apague o arquivo para refazer."""
+    saida = os.path.join(mods, 'laboratorio-catalogo.txt')
+    versao = '# versao 2'
+    if os.path.exists(saida) and open(saida, encoding='utf-8', errors='replace').readline().strip() == versao:
+        return
+    print('[laboratorio] primeira vez: vendo quais golpes de cada personagem dá para levar (só desta vez)...')
+    arqs = arquivos_da_iso(iso, None)
+    cods = portados(mods)
+    for c in sorted(cods):
+        try:
+            base = base_portada(mods, f'2{c}bod1', cods)
+        except SystemExit:
+            continue
+        if base is not None:
+            arqs[f'2{c}bod1'] = base
+    linhas = [versao, '# Feito pelo laboratorio.py: animações que não chegam inteiras em outro personagem.',
+              '# ok = só o corpo (não aparece aqui); clone/objeto = essa parte não aparece; nao = não dá para levar.']
+    for nome in sorted(arqs):
+        cod = nome[1:4]
+        try:
+            ccs = Ccs(arqs[nome])
+        except SystemExit:
+            continue
+        ruins = []
+        for n, _ in ccs.names:
+            if n.startswith(b'ANM_'):
+                r = situacao(ccs, n.decode('latin1'), cod)
+                if r != 'ok':
+                    ruins.append(f'{n.decode("latin1")}={r}')
+        linhas.append(f'{cod}: ' + ' '.join(ruins))
+    with open(saida, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(linhas) + '\n')
+    print(f'[laboratorio] {saida}: {len(arqs)} personagens')
+
+
+def montar_um(mods, destino, anims, arqs, avisos):
+    dst = Ccs(arqs[f'2{destino}bod1'])
+    secoes, arquivos, nomes = bytearray(), [], []
+    for anim in anims:
+        if any(n == anim.encode() for n, _ in dst.names):
+            continue
+        src = Ccs(arqs[f'2{anim[5:8]}bod1'])
+        base = Ccs(montar(dst, secoes, arquivos, nomes)) if secoes else dst
+        try:
+            s, fl, nm = transplantar(base, src, anim)
+        except SystemExit as e:  # uma animação que não dá para levar não derruba as outras
+            motivo = ('usa um objeto a mais (clone, arma ou efeito): ainda não dá para levar'
+                      if 'Seção inesperada' in str(e) else str(e))
+            print(f'[laboratorio] AVISO: {anim} ficou de fora: {motivo}')
+            avisos.append(f'{destino}: {anim[4:]} {motivo}')
+            continue
+        secoes += s
+        arquivos += fl
+        nomes += nm
+    saida = os.path.join(mods, f'2{destino}bod1.ccs')
+    data = montar(dst, secoes, arquivos, nomes)
+    with open(saida, 'wb') as f:
+        f.write(compactar(data, f'2{destino}bod1.tmp'))
+    print(f'[laboratorio] {saida}: {len(anims)} golpe(s) extra(s), {len(data) - len(dst.d):+d} bytes')
+
+
+def ler_feito(feito):
+    """{destino: marca da linha dele} da última montagem (versão antiga: só a marca geral)."""
+    feitos = {}
+    if os.path.exists(feito):
+        for linha in open(feito, encoding='utf-8', errors='replace'):
+            partes = linha.split()
+            if len(partes) == 2 and len(partes[0]) == 3:
+                feitos[partes[0]] = partes[1]
+    return feitos
+
+
+def voltar_ao_original(mods, destino, cods):
+    """O personagem saiu da receita: o arquivo dele volta a ser o original."""
+    saida = os.path.join(mods, f'2{destino}bod1.ccs')
+    guardado = os.path.join(mods, 'guardado', 'laboratorio', f'2{destino}bod1.ccs')
+    if destino in cods and os.path.exists(guardado):
+        with open(guardado, 'rb') as f, open(saida, 'wb') as g:
+            g.write(f.read())
+        print(f'[laboratorio] {destino}: voltou ao arquivo original (portado)')
+    elif os.path.exists(saida):
+        os.replace(saida, saida + '.off')
+        print(f'[laboratorio] {destino}: voltou ao arquivo da ISO ({os.path.basename(saida)} virou .off)')
+
+
+def da_iso(mods, iso, quero):
+    """Arquivos da ISO, com cópia em mods/guardado/laboratorio/iso (a ISO só é lida uma vez por arquivo)."""
+    pasta = os.path.join(mods, 'guardado', 'laboratorio', 'iso')
+    arqs, falta = {}, set()
+    for nome in quero:
+        c = os.path.join(pasta, nome + '.ccs')
+        if os.path.exists(c):
+            arqs[nome] = open(c, 'rb').read()
+        else:
+            falta.add(nome)
+    if falta:
+        print(f'[laboratorio] lendo da ISO: {", ".join(sorted(falta))}')
+        novos = arquivos_da_iso(iso, falta)
+        os.makedirs(pasta, exist_ok=True)
+        for nome, d in novos.items():
+            with open(os.path.join(pasta, nome + '.ccs'), 'wb') as f:
+                f.write(d)
+        arqs.update(novos)
+    return arqs
 
 
 def main():
@@ -74,38 +216,47 @@ def main():
     mods, iso = sys.argv[1], sys.argv[2]
     caminho = os.path.join(mods, 'laboratorio.txt')
     feito = os.path.join(mods, 'laboratorio.feito')
-    if not os.path.exists(caminho):
-        return
-    texto = open(caminho, 'rb').read()
-    marca = hashlib.sha1(texto).hexdigest()
-    if os.path.exists(feito) and open(feito).read().strip() == marca:
+    catalogar(mods, iso)
+    receita = ler_receita(caminho) if os.path.exists(caminho) else {}
+    marcas = {d: hashlib.sha1(' '.join(a).encode()).hexdigest()[:16] for d, a in receita.items() if a}
+    antes = ler_feito(feito)
+    cods = portados(mods)
+    for destino in sorted(set(antes) - set(marcas)):
+        voltar_ao_original(mods, destino, cods)
+    mudou = {d: receita[d] for d in marcas if antes.get(d) != marcas[d]}
+    if not mudou:
         print('[laboratorio] receita sem mudanca: nada a montar')
-        return
-    receita = ler_receita(caminho)
-    quero = set()
-    for destino, anims in receita.items():
-        quero.add(f'2{destino}bod1')
-        quero.update(f'2{a[5:8]}bod1' for a in anims)
-    print(f'[laboratorio] lendo da ISO: {", ".join(sorted(quero))}')
-    arqs = arquivos_da_iso(iso, quero)
-    for destino, anims in receita.items():
-        dst = Ccs(arqs[f'2{destino}bod1'])
-        secoes, arquivos, nomes = bytearray(), [], []
-        for anim in anims:
-            if any(n == anim.encode() for n, _ in dst.names):
-                continue
-            src = Ccs(arqs[f'2{anim[5:8]}bod1'])
-            base = Ccs(montar(dst, secoes, arquivos, nomes)) if secoes else dst
-            s, fl, nm = transplantar(base, src, anim)
-            secoes += s
-            arquivos += fl
-            nomes += nm
-        saida = os.path.join(mods, f'2{destino}bod1.ccs')
-        data = montar(dst, secoes, arquivos, nomes)
-        with open(saida, 'wb') as f:
-            f.write(compactar(data, f'2{destino}bod1.tmp'))
-        print(f'[laboratorio] {saida}: {len(anims)} golpe(s) extra(s), {len(data) - len(dst.d):+d} bytes')
-    open(feito, 'w').write(marca + '\n')
+    else:
+        quero = set()
+        for destino, anims in mudou.items():
+            quero.add(f'2{destino}bod1')
+            quero.update(f'2{a[5:8]}bod1' for a in anims)
+        # personagens portados (Iruka, Tobi...) não estão na ISO: a base é o arquivo deles na pasta mods,
+        # guardado intacto em mods/guardado/laboratorio na primeira vez (para não montar em cima de uma montagem)
+        arqs = {}
+        for nome in sorted(quero):
+            intacto = base_portada(mods, nome, cods)
+            if intacto is not None:
+                arqs[nome] = intacto
+        arqs.update(da_iso(mods, iso, quero - set(arqs)))
+        avisos = []
+        for destino, anims in mudou.items():
+            try:
+                montar_um(mods, destino, anims, arqs, avisos)
+            except (SystemExit, Exception) as e:  # um personagem com problema não impede os outros
+                print(f'[laboratorio] AVISO: {destino} não foi montado: {e}')
+                avisos.append(f'{destino}: o arquivo não foi montado ({e})')
+                marcas.pop(destino, None)
+        # o painel (F1) mostra estes avisos na seção do Laboratório (os de quem não mudou continuam)
+        caminho_av = os.path.join(mods, 'laboratorio-avisos.txt')
+        velhos = []
+        if os.path.exists(caminho_av):
+            velhos = [l for l in open(caminho_av, encoding='utf-8', errors='replace').read().splitlines()
+                      if l[:3] in marcas and l[:3] not in mudou]
+        with open(caminho_av, 'w', encoding='utf-8') as f:
+            f.write(''.join(a + '\n' for a in velhos + avisos))
+    with open(feito, 'w', encoding='utf-8') as f:
+        f.write(''.join(f'{d} {m}\n' for d, m in sorted(marcas.items())))
 
 
 if __name__ == '__main__':

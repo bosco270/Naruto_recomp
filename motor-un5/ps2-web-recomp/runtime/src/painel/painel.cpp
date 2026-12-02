@@ -2,8 +2,11 @@
 #include "painel_interno.hpp"
 
 #include "ps2/memory.hpp"
+#include "../mods.hpp"
+#include "ps2/system.hpp"
 
 #include "imgui.h"
+#include "imgui_internal.h"
 
 #include <algorithm>
 #include <atomic>
@@ -11,8 +14,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <thread>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -125,7 +132,8 @@ std::vector<Personagem> listar() {
         const std::uint32_t n = r32(f + 0x28), c = r32(f + 0x2C);
         if (n < 1 || n > 256 || !na_ram(c)) continue;
         const std::string arq = texto_em(r32(f + 0x08), 24);
-        v.push_back({id, f, arq.size() >= 4 ? arq.substr(1, 3) : std::string("?")});
+        if (arq.size() < 4) continue;  // casas vazias do jogo (sem modelo): nada para mexer
+        v.push_back({id, f, arq.substr(1, 3)});
     }
     return v;
 }
@@ -256,6 +264,7 @@ std::map<std::uint32_t, std::uint32_t> g_prontas;
 
 // ---- salvar: mods\golpes-<cod>.patch (linhas "0": valem ao carregar o jogo)
 std::string g_msg;
+bool g_situacao_lida = false;  // catalogo do laboratorio (ler_situacao)
 
 void salvar(const Personagem &p) {
     const char *dir = std::getenv("PS2_MODS");
@@ -309,9 +318,219 @@ void desfazer(int id) {
     g_msg = "Valores voltaram ao que eram ao abrir o jogo.";
 }
 
+// ---- laboratorio: mods\laboratorio.txt ("kkw: ANM_pnrwkcn10 ...")
+std::string arq_receita() {
+    const char *dir = std::getenv("PS2_MODS");
+    return dir && *dir ? std::string(dir) + "/laboratorio.txt" : std::string();
+}
+// linhas do arquivo como estao (comentarios preservados) e o que cada personagem leva
+std::vector<std::string> g_rec_linhas;
+std::map<std::string, std::vector<std::string>> g_receita;
+bool g_rec_lida = false;
+void ler_receita() {
+    g_rec_linhas.clear();
+    g_receita.clear();
+    g_rec_lida = true;
+    std::FILE *f = std::fopen(arq_receita().c_str(), "r");
+    if (!f) return;
+    char buf[1024];
+    while (std::fgets(buf, sizeof buf, f)) {
+        std::string l(buf);
+        while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+        g_rec_linhas.push_back(l);
+        const std::string sem = l.substr(0, l.find('#'));
+        const auto dp = sem.find(':');
+        if (dp == std::string::npos || dp != 3) continue;
+        std::string cod = sem.substr(0, 3), resto = sem.substr(4), nome;
+        for (char ch : resto + " ") {
+            if (ch == ' ' || ch == '\t') {
+                if (!nome.empty()) g_receita[cod].push_back(nome);
+                nome.clear();
+            } else {
+                nome += ch;
+            }
+        }
+    }
+    std::fclose(f);
+}
+void gravar_receita(const std::string &cod) {
+    std::vector<std::string> saida;
+    bool feito = false;
+    for (const std::string &l : g_rec_linhas) {
+        if (l.size() >= 4 && l.compare(0, 3, cod) == 0 && l[3] == ':') {
+            if (feito) continue;
+            feito = true;
+            if (g_receita[cod].empty()) continue;
+            std::string nova = cod + ":";
+            for (const std::string &n : g_receita[cod]) nova += " " + n;
+            saida.push_back(nova);
+        } else {
+            saida.push_back(l);
+        }
+    }
+    if (!feito && !g_receita[cod].empty()) {
+        std::string nova = cod + ":";
+        for (const std::string &n : g_receita[cod]) nova += " " + n;
+        saida.push_back(nova);
+    }
+    std::FILE *f = std::fopen(arq_receita().c_str(), "w");
+    if (!f) {
+        g_msg = "Não consegui gravar " + arq_receita();
+        return;
+    }
+    for (const std::string &l : saida) std::fprintf(f, "%s\n", l.c_str());
+    std::fclose(f);
+    g_rec_linhas = saida;
+    g_msg = "Receita gravada.";
+}
+
+// ---- avisos da ultima montagem (mods\laboratorio-avisos.txt)
+std::vector<std::string> g_avisos;
+bool g_avisos_lidos = false;
+void mostrar_avisos(const std::string &cod) {
+    if (!g_avisos_lidos) {
+        g_avisos_lidos = true;
+        g_avisos.clear();
+        const std::string r = arq_receita();
+        if (r.size() > 15)
+            if (std::FILE *f = std::fopen((r.substr(0, r.size() - 15) + "laboratorio-avisos.txt").c_str(), "r")) {
+                char l[256];
+                while (std::fgets(l, sizeof l, f)) g_avisos.emplace_back(l);
+                std::fclose(f);
+            }
+    }
+    for (const std::string &a : g_avisos)
+        if (a.compare(0, cod.size() + 1, cod + ":") == 0)
+            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Ficou de fora: %s", a.c_str() + cod.size() + 2);
+}
+
+// ---- montar com o jogo aberto: roda o laboratorio.py (PS2_LAB, posto pelo gravar-sessao.bat)
+// numa linha separada; no fim o motor rele a pasta de mods e o jogo pega o arquivo novo na
+// proxima vez que carregar o personagem (volta para a selecao e escolhe de novo)
+std::atomic<int> g_lab{0};  // 0 parado, 1 montando, 2 terminou bem, 3 terminou com erro
+std::atomic<bool> g_lab_de_novo{false};
+void lab_montar() {
+    const char *cmd = std::getenv("PS2_LAB");
+    if (!cmd || !*cmd) {
+        g_msg = "Para montar com o jogo aberto, abra o jogo pelo gravar-sessao.bat.";
+        return;
+    }
+    int livre = 0;
+    if (!g_lab.compare_exchange_strong(livre, 1) && livre == 1) {
+        g_lab_de_novo = true;  // ja esta montando: monta de novo quando terminar
+        return;
+    }
+    g_lab = 1;
+    const std::string r = arq_receita();
+    const std::string log = r.substr(0, r.size() - 15) + "laboratorio.log";
+    std::string linha = std::string(cmd) + " > \"" + log + "\" 2>&1";
+#ifdef _WIN32
+    linha = "\"" + linha + "\"";  // o cmd /c tira as aspas de fora
+#endif
+    std::thread([linha] {
+        int ok;
+        do {
+            g_lab_de_novo = false;
+            ok = std::system(linha.c_str());
+        } while (g_lab_de_novo.load());
+        g_lab = ok == 0 ? 2 : 3;
+    }).detach();
+}
+// chamado a cada quadro do painel: quando a montagem termina, o motor rele a pasta
+void lab_acompanhar() {
+    const int e = g_lab.load();
+    if (e != 2 && e != 3) return;
+    g_lab = 0;
+    ps2::mods::recarregar();
+    g_avisos_lidos = false;
+    g_situacao_lida = false;
+    g_msg = e == 2 ? "Pronto! Volte para a seleção e escolha o personagem de novo: os golpes novos já estão nele."
+                   : "A montagem deu erro: veja mods\\laboratorio.log.";
+}
+
+void secao_laboratorio(const Personagem &p, const std::vector<Personagem> &lista) {
+    if (!ImGui::CollapsingHeader("Laboratório: levar golpes de outros personagens")) return;
+    if (arq_receita().empty()) {
+        ImGui::TextDisabled("Sem pasta de mods (PS2_MODS).");
+        return;
+    }
+    if (!g_rec_lida) ler_receita();
+    mostrar_avisos(p.cod);
+    static int origem = 57;
+    const Personagem *o = nullptr;
+    for (const Personagem &x : lista)
+        if (x.id == origem) o = &x;
+    char prev[48];
+    std::snprintf(prev, sizeof prev, o ? "#%d  %s" : "#%d", origem, o ? o->cod.c_str() : "");
+    ImGui::TextUnformatted("De quem:");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(200);
+    if (ImGui::BeginCombo("##origem", prev)) {
+        for (const Personagem &x : lista) {
+            char r[48];
+            std::snprintf(r, sizeof r, "#%d  %s", x.id, x.cod.c_str());
+            if (x.cod != p.cod && ImGui::Selectable(r, x.id == origem)) origem = x.id;
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("Marque os golpes que o %s leva: monta na hora (volte para a seleção e escolha de novo).", p.cod.c_str());
+    if (!o) return;
+    std::vector<std::string> &leva = g_receita[p.cod];
+    const std::uint32_t f = o->ficha, n = r32(f + 0x28), cmds = r32(f + 0x2C), ng = r32(f + 0x38), golpes = r32(f + 0x3C);
+    const std::uint32_t anims = r32(f + 0x48), na = r32(f + 0x44);
+    std::uint32_t nomes = 0;
+    if (o->id < 94) {
+        nomes = r32(kNomes + 4u * o->id);
+        if (nomes < 0x8F3D00 || nomes > 0x940000) nomes = 0;
+    }
+    if (ImGui::BeginTable("lab", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY, ImVec2(0, 260))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Levar", ImGuiTableColumnFlags_WidthFixed, 60);
+        ImGui::TableSetupColumn("Golpe");
+        ImGui::TableSetupColumn("Botões (no dono)");
+        ImGui::TableSetupColumn("Animação");
+        ImGui::TableHeadersRow();
+        for (std::uint32_t i = 0; i < n && i < 256; ++i) {
+            const std::uint32_t c = cmds + 0x54 * i;
+            if (!(r32(c + 0x10) & 0x1)) continue;
+            const std::uint32_t primeiro = r32(c + 0x50), fim = i + 1 < n ? r32(c + 0x54 + 0x50) : ng;
+            std::string anim;
+            for (std::uint32_t g = primeiro; g < fim && g < ng && g < primeiro + 16 && anim.empty(); ++g) {
+                const std::uint32_t m = golpes + 0x4C * g, pos = r32(m) & 0xFFFF;
+                if (r32(m + 0x1C) == 0x12 && r32(m + 0x20) != 0x80018001u && pos < na) anim = texto_em(r32(anims + 4 * pos), 40);
+            }
+            if (anim.rfind("ANM_p", 0) != 0 || anim.compare(5, 3, o->cod) != 0) continue;  // so animacoes do proprio dono
+            const std::string nome = nomes ? texto_em(r32(nomes + 4 * i)) : std::string();
+            bool no_ar = false;
+            const std::string b = botoes(cmds, n, i, no_ar);
+            const auto it = std::find(leva.begin(), leva.end(), anim);
+            bool marcado = it != leva.end();
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (ImGui::Checkbox("##levar", &marcado)) {
+                if (marcado) leva.push_back(anim);
+                else leva.erase(std::find(leva.begin(), leva.end(), anim));
+                gravar_receita(p.cod);
+                lab_montar();
+            }
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(nome.empty() ? "-" : nome.c_str());
+            ImGui::TableNextColumn();
+            ImGui::Text("%s%s", no_ar ? "no ar: " : "", b.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", anim.c_str() + 4);
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+}
+
 // ---- a janela
 int g_sel = 70;
 bool g_so_com_nome = false;
+bool g_avancado = false;
 
 void campo_float(const char *rotulo, int id, std::uint32_t a, std::uint32_t copia, float fator, float passo_drag, float max, const char *dica) {
     float v = rf(a) * fator;
@@ -321,6 +540,96 @@ void campo_float(const char *rotulo, int id, std::uint32_t a, std::uint32_t copi
     if (ImGui::DragFloat(rotulo, &v, passo_drag, 0.0f, max, "%.1f")) gravarf(id, a, copia, v / fator);
     if (m) ImGui::PopStyleColor();
     ImGui::SetItemTooltip("%s%s", dica, m ? "\n(mudado)" : "");
+}
+
+// ---- trocar a direcao de um golpe (02/12)
+// Comandos irmaos = mesmo comando anterior (+0x18 byte baixo), mesmo passo e chao/ar. A direcao
+// fica nos bits 0xF600 de +0x1C; nos combos que comecam segurando uma direcao ela tambem fica no
+// grupo (+0x14, bits 0x78), que se repete em todos os golpes da sequencia.
+constexpr std::uint32_t kBitsDir = 0xF600;
+std::uint32_t grupo_da_direcao(std::uint32_t d) {
+    return d & 0x200 ? 0x08 : d & 0x400 ? 0x10 : d & 0x1000 ? 0x20 : d & 0x2000 ? 0x40 : 0;
+}
+void gravar_cmd(int id, std::uint32_t cmds, std::uint32_t vivos, std::uint32_t i, std::uint32_t off, std::uint32_t v) {
+    const std::uint32_t a = cmds + 0x54 * i + off;
+    gravar32(id, a, na_copia(a, cmds, vivos), v);
+}
+// comandos da sequencia que comeca em 'raiz' (ela e os que vem depois)
+std::vector<std::uint32_t> sequencia(std::uint32_t cmds, std::uint32_t n, std::uint32_t raiz) {
+    std::vector<std::uint32_t> v{raiz};
+    for (std::size_t k = 0; k < v.size() && v.size() < 32; ++k)
+        for (std::uint32_t j = 0; j < n; ++j)
+            if ((r32(cmds + 0x54 * j + 0x18) & 0xFF) == v[k] && j != v[k] && (r32(cmds + 0x54 * j + 0x10) & 0x301)) v.push_back(j);
+    return v;
+}
+void por_direcao(int id, std::uint32_t cmds, std::uint32_t vivos, std::uint32_t n, std::uint32_t i, std::uint32_t nova) {
+    const std::uint32_t c = cmds + 0x54 * i, ant = r32(c + 0x18) & 0xFF, passo = (r32(c + 0x18) >> 8) & 0xFF, lado = r32(c + 0x14) & 3;
+    const std::uint32_t velha = r32(c + 0x1C) & kBitsDir;
+    if (velha == nova) return;
+    // o irmao que ja usa a direcao nova fica com a velha (nunca dois golpes no mesmo botao)
+    for (std::uint32_t j = 0; j < n; ++j) {
+        const std::uint32_t o = cmds + 0x54 * j;
+        if (j == i || (r32(o + 0x10) & 0x301) != 1 || (r32(o + 0x18) & 0xFF) != ant || ((r32(o + 0x18) >> 8) & 0xFF) != passo ||
+            (r32(o + 0x14) & 3) != lado || (r32(o + 0x1C) & kBitsDir) != nova)
+            continue;
+        gravar_cmd(id, cmds, vivos, j, 0x1C, (r32(o + 0x1C) & ~kBitsDir) | velha);
+        if (ant == 0xFF)
+            for (std::uint32_t k : sequencia(cmds, n, j))
+                gravar_cmd(id, cmds, vivos, k, 0x14, (r32(cmds + 0x54 * k + 0x14) & ~0x78u) | grupo_da_direcao(velha));
+    }
+    gravar_cmd(id, cmds, vivos, i, 0x1C, (r32(c + 0x1C) & ~kBitsDir) | nova);
+    if (ant == 0xFF)
+        for (std::uint32_t k : sequencia(cmds, n, i))
+            gravar_cmd(id, cmds, vivos, k, 0x14, (r32(cmds + 0x54 * k + 0x14) & ~0x78u) | grupo_da_direcao(nova));
+}
+// botao de direcao (so combos com direcao, fora agarrao)
+void escolha_direcao(int id, std::uint32_t cmds, std::uint32_t vivos, std::uint32_t n, std::uint32_t i) {
+    const std::uint32_t c = cmds + 0x54 * i, in = r32(c + 0x10), d = r32(c + 0x1C) & kBitsDir;
+    if ((in & 0x301) != 1 || !d) return;
+    const bool comeco = (r32(c + 0x18) & 0xFF) == 0xFF, no_ar = (r32(c + 0x14) & 3) == 2;
+    // comeco segurando: cima/baixo/frente (tras e o agarrao); finalizacao: as quatro
+    std::vector<std::pair<std::uint32_t, const char *>> op;
+    op.push_back({0x200, g_simbolos ? "↑" : "cima"});
+    op.push_back({0x400, g_simbolos ? "↓" : "baixo"});
+    if (comeco) {
+        if (!no_ar) op.push_back({0x1000, g_simbolos ? "→" : "frente"});
+    } else {
+        op.push_back({0x4000, g_simbolos ? "→" : "frente"});
+        op.push_back({0x8000, g_simbolos ? "←" : "trás"});
+    }
+    const char *atual = "?";
+    for (auto &[bit, t] : op)
+        if (bit == d) atual = t;
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 3.2f);
+    if (ImGui::BeginCombo("##dir", atual)) {
+        for (auto &[bit, t] : op)
+            if (ImGui::Selectable(t, bit == d)) por_direcao(id, cmds, vivos, n, i, bit);
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Direção deste golpe. Se outro golpe irmão já usa a nova, os dois trocam de lugar.");
+}
+
+// ---- golpe inteiro: ao pegar a animacao de outro personagem, copia tambem o acerto do golpe dele
+int id_do_codigo(const std::string &cod) {
+    for (int k = 1; k < 128; ++k) {
+        const std::uint32_t f = r32(kFichas + 8u * k + 4u);
+        const std::string arq = na_ram(f) ? texto_em(r32(f + 0x08), 24) : std::string();
+        if (arq.size() >= 4 && arq.compare(1, 3, cod) == 0) return k;
+    }
+    return 0;
+}
+bool copiar_golpe(int id, std::uint32_t golpe, std::uint32_t golpe_vivo, const std::string &anim) {
+    const int dono = id_do_codigo(anim.size() > 8 ? anim.substr(5, 3) : "");
+    if (!dono || dono == id) return false;
+    const std::uint32_t f = r32(kFichas + 8u * dono + 4u), lista = r32(f + 0x3C), n = r32(f + 0x38), nomes = r32(f + 0x48), na = r32(f + 0x44);
+    for (std::uint32_t g = 0; g < n && g < 512; ++g) {
+        const std::uint32_t m = lista + 0x4C * g, pos = r32(m) & 0xFFFF;
+        if (pos >= na || r32(m + 0x1C) != 0x12 || texto_em(r32(nomes + 4 * pos), 40) != anim) continue;
+        for (std::uint32_t o = 4; o < 0x4C; o += 4) gravar32(id, golpe + o, golpe_vivo ? golpe_vivo + o : 0, r32(m + o));
+        return true;
+    }
+    return false;
 }
 
 void coluna_animacao(int id, std::uint32_t golpe, std::uint32_t f) {
@@ -351,16 +660,25 @@ void coluna_animacao(int id, std::uint32_t golpe, std::uint32_t f) {
         }
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputTextWithHint("##filtro", "buscar (ex.: nrw, pnc, kca)", filtro, sizeof filtro);
+        int achadas = 0;
         for (const Animacao &x : lista) {
             if (filtro[0] && x.nome.find(filtro) == std::string::npos) continue;
+            ++achadas;
             if (ImGui::Selectable(x.nome.c_str() + 4, x.pronta == atual)) {
                 g_prontas.emplace(celula, atual);
                 ps2::st32(celula, x.pronta);  // vale na hora
                 // e para a proxima luta: a ficha passa a pedir esse nome (texto fixo do executavel)
                 if (const std::uint32_t t = texto_fixo(x.nome)) gravar32(id, nomes + 4 * posicao, 0, t);
                 else g_msg = "Trocada nesta luta. " + x.nome + " não tem nome fixo no jogo: o Salvar não guarda esta troca.";
+                // golpe de outro personagem: vem junto o acerto dele (osso, quadros, alcance, avanco)
+                const std::uint32_t lista = r32(f + 0x3C), vivos = r32(f + 0x40);
+                if (copiar_golpe(id, golpe, na_copia(golpe, lista, vivos), x.nome)) g_msg = "Golpe inteiro copiado: " + x.nome.substr(4);
             }
         }
+        if (achadas == 0)
+            ImGui::TextDisabled("Nenhuma animação com \"%s\" neste personagem.\n"
+                                "Para golpes de outro personagem use o botão Trocar\n"
+                                "(ou marque no Laboratório).", filtro);
         ImGui::EndCombo();
     }
     if (trocada) ImGui::PopStyleColor();
@@ -368,10 +686,553 @@ void coluna_animacao(int id, std::uint32_t golpe, std::uint32_t f) {
                           "(golpes de outros entram pelo kit-mods\\animacao.py). Posição %u da lista.", posicao);
 }
 
+// ---- trocar um golpe inteiro pelo de outro personagem (modo simples)
+// catalogo feito pelo laboratorio.py: animacoes que nao chegam inteiras (clone/objeto) ou nao dao (nao)
+std::map<std::string, std::map<std::string, std::string>> g_situacao;
+void ler_situacao() {
+    g_situacao_lida = true;
+    const std::string r = arq_receita();
+    if (r.size() < 15) return;
+    std::FILE *f = std::fopen((r.substr(0, r.size() - 15) + "laboratorio-catalogo.txt").c_str(), "r");
+    if (!f) return;
+    std::string l;
+    for (int c; (c = std::fgetc(f)) != EOF;) {
+        if (c != '\n') {
+            l += static_cast<char>(c);
+            continue;
+        }
+        if (l.size() > 4 && l[0] != '#' && l[3] == ':') {
+            auto &m = g_situacao[l.substr(0, 3)];
+            std::size_t i = 4;
+            while (i < l.size()) {
+                const std::size_t j = std::min(l.find(' ', i), l.size());
+                const std::string par = l.substr(i, j - i);
+                const std::size_t eq = par.find('=');
+                if (eq != std::string::npos) m[par.substr(0, eq)] = par.substr(eq + 1);
+                i = j + 1;
+            }
+        }
+        l.clear();
+    }
+    std::fclose(f);
+}
+// 0 = so o corpo, 1 = clone ou objeto nao aparecem, 2 = nao da para levar
+int nivel(const std::string &cod, const std::string &anim, std::string *motivo = nullptr) {
+    if (!g_situacao_lida) ler_situacao();
+    const auto c = g_situacao.find(cod);
+    if (c == g_situacao.end()) return 0;
+    const auto a = c->second.find(anim);
+    if (a == c->second.end()) return 0;
+    if (motivo) *motivo = a->second;
+    return a->second == "nao" ? 2 : 1;
+}
+
+// golpes do comando i: do primeiro (+0x50) ate o comeco do proximo trecho da lista
+std::pair<std::uint32_t, std::uint32_t> faixa(std::uint32_t f, std::uint32_t i) {
+    const std::uint32_t n = r32(f + 0x28), cmds = r32(f + 0x2C), ng = r32(f + 0x38);
+    const std::uint32_t ini = r32(cmds + 0x54 * i + 0x50);
+    std::uint32_t fim = ng;
+    for (std::uint32_t k = 0; k < n && k < 256; ++k) {
+        const std::uint32_t g = r32(cmds + 0x54 * k + 0x50);
+        if (g > ini && g < fim) fim = g;
+    }
+    return {ini, std::min(fim, ini + 16)};
+}
+
+// a pior situacao entre as animacoes do proprio dono usadas pelo comando
+int nivel_do_comando(const Personagem &o, std::uint32_t i, std::string &motivo) {
+    const std::uint32_t f = o.ficha, golpes = r32(f + 0x3C), nomes = r32(f + 0x48), na = r32(f + 0x44);
+    const auto [ini, fim] = faixa(f, i);
+    int pior = 0;
+    for (std::uint32_t g = ini; g < fim; ++g) {
+        const std::uint32_t pos = r32(golpes + 0x4C * g) & 0xFFFF;
+        if (pos >= na) continue;
+        const std::string a = texto_em(r32(nomes + 4 * pos), 40);
+        std::string m;
+        const int v = nivel(o.cod, a, &m);
+        if (v > pior) {
+            pior = v;
+            motivo = m;
+        }
+    }
+    return pior;
+}
+
+// trocas feitas nesta sessao: (personagem, comando) -> o que entrou
+std::map<std::pair<int, std::uint32_t>, std::string> g_trocas;
+
+void trocar_comando(const Personagem &p, std::uint32_t it, const Personagem &o, std::uint32_t is, const std::string &rotulo) {
+    const std::uint32_t f = p.ficha, cmds = r32(f + 0x2C), cvivos = r32(f + 0x30);
+    const std::uint32_t golpes = r32(f + 0x3C), gvivos = r32(f + 0x40), ng = r32(f + 0x38);
+    const std::uint32_t nomes = r32(f + 0x48), na = r32(f + 0x44), viva = r32(f + 0x4C);
+    const std::uint32_t fo = o.ficha, ocmds = r32(fo + 0x2C), ogolpes = r32(fo + 0x3C);
+    const std::uint32_t onomes = r32(fo + 0x48), ona = r32(fo + 0x44);
+    const auto [pt, ft] = faixa(f, it);
+    const auto [ps, fs] = faixa(fo, is);
+    const std::uint32_t partes = std::min(ft - pt, fs - ps);
+    bool reabrir = false;
+    int compartilhadas = 0;
+    std::vector<std::string> &leva = g_receita[p.cod];
+    if (!g_rec_lida) ler_receita();
+    for (std::uint32_t k = 0; k < partes; ++k) {
+        const std::uint32_t gt = golpes + 0x4C * (pt + k), gs = ogolpes + 0x4C * (ps + k);
+        for (std::uint32_t off = 4; off < 0x4C; off += 4) gravar32(p.id, gt + off, na_copia(gt + off, golpes, gvivos), r32(gs + off));
+        const std::uint32_t st = r32(gt) & 0xFFFF, ss = r32(gs) & 0xFFFF;
+        if (st >= na || ss >= ona) continue;
+        const std::uint32_t texto = r32(onomes + 4 * ss);
+        const std::string anim = texto_em(texto, 40);
+        // so as animacoes do proprio dono; as genericas do jogo ficam como estao
+        if (anim.size() < 9 || anim.compare(0, 5, "ANM_p") != 0 || anim.compare(5, 3, o.cod) != 0) continue;
+        if (texto_em(r32(nomes + 4 * st), 40).compare(0, 5, "ANM_p") != 0) continue;
+        // a posicao da animacao e usada por golpe de outro comando: trocar mexeria nele tambem
+        bool fora = false;
+        for (std::uint32_t g = 0; g < ng && g < 512 && !fora; ++g)
+            fora = (g < pt || g >= ft) && (r32(golpes + 0x4C * g) & 0xFFFF) == st;
+        if (fora) {
+            ++compartilhadas;
+            continue;
+        }
+        gravar32(p.id, nomes + 4 * st, 0, texto);  // proxima luta: a ficha pede a animacao nova
+        bool ja = false;
+        if (na_ram(viva)) {  // nesta luta: se o arquivo ja tem a animacao, vale na hora
+            const std::uint32_t celula = viva + 4 * st;
+            const auto orig = g_prontas.find(celula);
+            const std::uint32_t marca = r32((orig != g_prontas.end() ? orig->second : r32(celula)) + 8);
+            for (const Animacao &x : catalogo(viva, marca))
+                if (x.nome == anim) {
+                    g_prontas.emplace(celula, r32(celula));
+                    ps2::st32(celula, x.pronta);
+                    ja = true;
+                }
+        }
+        if (!ja) {
+            reabrir = true;
+            if (std::find(leva.begin(), leva.end(), anim) == leva.end()) leva.push_back(anim);
+        }
+    }
+    // do comando: dano (+0x24), multiplicador (+0x28) e o tipo da acao com o alcance (+0x2C..+0x3C):
+    // e ali que o golpe diz que lanca um objeto (o tras + bolinha do Shikamaru: tipo 5, alcance 10000)
+    for (std::uint32_t off = 0x24; off <= 0x3C; off += 4) gravar_cmd(p.id, cmds, cvivos, it, off, r32(ocmds + 0x54 * is + off));
+    g_trocas[{p.id, it}] = rotulo;
+    std::string m = "Trocado por " + rotulo + ".";
+    if (fs - ps > partes) m += " O golpe de lá tem " + std::to_string(fs - ps) + " partes e este " + std::to_string(ft - pt) + ": as últimas ficaram de fora.";
+    if (compartilhadas) m += " " + std::to_string(compartilhadas) + " animação(ões) usada(s) por outro golpe ficaram como estavam.";
+    if (reabrir) {
+        gravar_receita(p.cod);
+        salvar(p);
+        lab_montar();
+        m += " Montando o arquivo do " + p.cod + " (alguns segundos)...";
+    } else {
+        m += " Já vale nesta luta (Salvar para manter).";
+    }
+    g_msg = m;
+}
+
+// ---- voltar um personagem ao original
+std::string pasta_mods() {
+    const std::string r = arq_receita();
+    return r.size() > 15 ? r.substr(0, r.size() - 15) : std::string();  // termina em '/'
+}
+std::uint32_t u32_em(const std::vector<std::uint8_t> &d, std::size_t o) {
+    std::uint32_t v = 0;
+    if (o + 4 <= d.size()) std::memcpy(&v, d.data() + o, 4);
+    return v;
+}
+// o valor que o endereco tem ao abrir o jogo: o de outro .patch dos mods (que nao seja golpes-*),
+// senao o do executavel (dados-locais\SLES_556.05), senao o do .lutador do personagem portado
+bool valor_original(std::uint32_t a, std::uint32_t &v) {
+    static bool lido = false;
+    static std::vector<std::uint8_t> elf;
+    static std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> lutadores;
+    static std::map<std::uint32_t, std::uint32_t> patches;
+    const std::string dir = pasta_mods();
+    if (dir.empty()) return false;
+    if (!lido) {
+        lido = true;
+        std::ifstream f(dir + "../dados-locais/SLES_556.05", std::ios::binary);
+        elf.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        std::error_code ec;
+        for (const auto &it : std::filesystem::directory_iterator(dir, ec)) {
+            const std::string nome = it.path().filename().string();
+            const std::string ext = it.path().extension().string();
+            if (ext == ".lutador") {
+                std::ifstream l(it.path(), std::ios::binary);
+                std::vector<std::uint8_t> d((std::istreambuf_iterator<char>(l)), std::istreambuf_iterator<char>());
+                if (d.size() > 28 && std::memcmp(d.data(), "LUTA", 4) == 0)
+                    lutadores.emplace_back(u32_em(d, 8), std::vector<std::uint8_t>(d.begin() + 28, d.end()));
+            } else if (ext == ".patch" && nome.rfind("golpes-", 0) != 0 && nome.rfind("especial-", 0) != 0) {
+                std::ifstream l(it.path());
+                for (std::string linha; std::getline(l, linha);) {
+                    unsigned lugar = 0, end = 0, bytes = 0;
+                    unsigned long long val = 0;
+                    if (!linha.empty() && linha[0] != '#' && std::sscanf(linha.c_str(), "%u %x %u %llx", &lugar, &end, &bytes, &val) == 4 &&
+                        lugar == 0 && bytes == 4)
+                        patches[end] = static_cast<std::uint32_t>(val);
+                }
+            }
+        }
+    }
+    if (const auto it = patches.find(a); it != patches.end()) {
+        v = it->second;
+        return true;
+    }
+    if (elf.size() > 0x34 && std::memcmp(elf.data(), "\x7f" "ELF", 4) == 0) {
+        const std::uint32_t phoff = u32_em(elf, 0x1C);
+        const std::uint32_t phent = u32_em(elf, 0x28) >> 16, phnum = u32_em(elf, 0x2C) & 0xFFFF;
+        for (std::uint32_t i = 0; i < phnum && i < 32; ++i) {
+            const std::size_t ph = phoff + static_cast<std::size_t>(i) * phent;
+            const std::uint32_t tipo = u32_em(elf, ph), off = u32_em(elf, ph + 4), va = u32_em(elf, ph + 8), tam = u32_em(elf, ph + 16);
+            if (tipo == 1 && a >= va && a + 4 <= va + tam && off + (a - va) + 4 <= elf.size()) {
+                v = u32_em(elf, off + (a - va));
+                return true;
+            }
+        }
+    }
+    for (const auto &[carga, corpo] : lutadores)
+        if (a >= carga && a + 4 <= carga + corpo.size()) {
+            v = u32_em(corpo, a - carga);
+            return true;
+        }
+    return false;
+}
+
+void voltar_ao_original(const Personagem &p) {
+    desfazer(p.id);  // o que mudou nesta sessao (vale tambem na luta)
+    const std::string dir = pasta_mods();
+    const std::string arq = dir + "golpes-" + p.cod + ".patch";
+    int voltaram = 0, sem = 0;
+    if (std::FILE *f = std::fopen(arq.c_str(), "r")) {  // o que foi salvo em sessoes anteriores
+        char buf[256];
+        while (std::fgets(buf, sizeof buf, f)) {
+            unsigned lugar = 0, end = 0, bytes = 0;
+            unsigned long long val = 0;
+            if (buf[0] == '#' || std::sscanf(buf, "%u %x %u %llx", &lugar, &end, &bytes, &val) != 4 || lugar != 0 || bytes != 4) continue;
+            std::uint32_t v = 0;
+            if (na_ram(end) && valor_original(end, v)) {
+                ps2::st32(end, v);
+                ++voltaram;
+            } else {
+                ++sem;
+            }
+        }
+        std::fclose(f);
+        std::error_code ec;
+        std::filesystem::rename(arq, arq + ".off", ec);
+    }
+    if (!g_rec_lida) ler_receita();
+    if (!g_receita[p.cod].empty()) {
+        g_receita[p.cod].clear();
+        gravar_receita(p.cod);
+        lab_montar();  // o arquivo de animacoes dele volta ao original
+    }
+    for (auto it = g_trocas.begin(); it != g_trocas.end();) it = it->first.first == p.id ? g_trocas.erase(it) : std::next(it);
+    g_msg = "O " + p.cod + " voltou ao original" + (sem ? " (" + std::to_string(sem) + " valor(es) só voltam ao abrir o jogo de novo)" : "") +
+            ". Volte para a seleção e escolha ele de novo.";
+    (void)voltaram;
+}
+
+// ---- habilidades: jutsus (cima/baixo + bolinha), especial (triangulo + bolinha) e item (L2)
+// as mesmas listas e arquivos da janela antiga (habilidades.ps1): mods\lista-*.txt, jutsus.txt,
+// itens.txt e especial-<cod>.patch; o motor rele tudo na hora (volta para a selecao e escolhe de novo)
+struct Opcao {
+    int valor;
+    std::string texto;
+};
+std::vector<std::string> linhas_de(const std::string &arq) {
+    std::vector<std::string> v;
+    std::ifstream f(pasta_mods() + arq);
+    for (std::string l; std::getline(f, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        v.push_back(l);
+    }
+    return v;
+}
+std::vector<std::string> partes(const std::string &l, char sep) {
+    std::vector<std::string> v;
+    std::size_t i = 0;
+    while (true) {
+        const std::size_t j = l.find(sep, i);
+        v.push_back(l.substr(i, j == std::string::npos ? std::string::npos : j - i));
+        if (j == std::string::npos) break;
+        i = j + 1;
+    }
+    return v;
+}
+bool g_hab_lidas = false;
+std::vector<Opcao> g_jutsus, g_buffs, g_itens;
+void ler_listas() {
+    g_hab_lidas = true;
+    g_jutsus.clear();
+    g_buffs = {{-1, "Original do personagem"}};
+    g_itens = {{0, "Original (o do personagem ou do modelo)"}};
+    for (const std::string &l : linhas_de("lista-jutsus.txt")) {
+        if (l.empty() || l[0] == '#') continue;
+        const auto c = partes(l, '|');
+        if (c.size() < 3) continue;
+        const int n = std::atoi(c[0].c_str());
+        g_jutsus.push_back({n, std::to_string(n) + "  " + c[2] + "  (" + c[1] + ", " + (n % 2 ? "cha1" : "cha0") + ")" + (c.size() > 3 && c[3] == "1" ? "  *" : "")});
+    }
+    for (const std::string &l : linhas_de("lista-buffs.txt")) {
+        if (l.empty() || l[0] == '#') continue;
+        const auto c = partes(l, '|');
+        if (c.size() < 4) continue;
+        const bool drena = c.size() > 4 && c[4].find('-') != std::string::npos;
+        g_buffs.push_back({std::atoi(c[0].c_str()), c[0] + "  buff do " + c[1] + "   " + c[2] + "   " + c[3] + " quadros" + (drena ? "  [drena chakra]" : "")});
+    }
+    for (const std::string &l : linhas_de("lista-itens.txt")) {
+        if (l.empty() || l[0] == '#') continue;
+        const auto c = partes(l, '|');
+        if (c.size() < 2) continue;
+        std::string quem = c.size() > 2 ? c[2] : "";
+        if (quem.size() > 60) quem = quem.substr(0, 60) + "...";
+        g_itens.push_back({std::atoi(c[0].c_str()), c[0] + "  " + c[1] + "   (" + quem + ")"});
+    }
+}
+// valor de uma linha "cod a b" de jutsus.txt / itens.txt
+std::vector<int> valores_de(const std::string &arq, const std::string &cod) {
+    for (const std::string &l : linhas_de(arq)) {
+        if (l.empty() || l[0] == '#') continue;
+        std::istringstream w(l);
+        std::string c;
+        std::vector<int> v;
+        if (!(w >> c) || c != cod) continue;
+        for (int x; w >> x;) v.push_back(x);
+        return v;
+    }
+    return {};
+}
+// troca (ou tira, se 'nova' vazia) a linha do personagem num arquivo de texto dos mods
+void trocar_linha(const std::string &arq, const std::string &cod, const std::string &nova, const char *cabecalho) {
+    std::vector<std::string> saida;
+    bool achou = false;
+    std::vector<std::string> todas = linhas_de(arq);
+    if (todas.empty()) todas.push_back(cabecalho);
+    for (const std::string &l : todas) {
+        std::istringstream w(l);
+        std::string c;
+        if (!l.empty() && l[0] != '#' && (w >> c) && c == cod) {
+            if (!achou && !nova.empty()) saida.push_back(nova);
+            achou = true;
+        } else {
+            saida.push_back(l);
+        }
+    }
+    if (!achou && !nova.empty()) saida.push_back(nova);
+    std::ofstream f(pasta_mods() + arq, std::ios::binary);
+    for (const std::string &l : saida) f << l << "\r\n";
+}
+int especial_atual(const std::string &cod) {
+    for (const std::string &l : linhas_de("especial-" + cod + ".patch"))
+        if (l.rfind("# estado:", 0) == 0) return std::atoi(l.c_str() + 9);
+    return -1;
+}
+std::uint32_t bytes_originais(std::uint32_t a, int n) {
+    std::uint32_t w = 0;
+    if (!valor_original(a & ~3u, w)) w = r32(a & ~3u);
+    w >>= 8 * (a & 3u);
+    return n == 4 ? w : w & ((1u << (8 * n)) - 1);
+}
+void gravar_especial(const Personagem &p, int est) {
+    const std::uint32_t id = static_cast<std::uint32_t>(p.id);
+    std::vector<std::string> l = {"# Especial (triangulo + bolinha) do " + p.cod + ", gravado pelo painel F1.", "# estado: " + std::to_string(est)};
+    const struct { std::uint32_t a; int n; std::uint32_t v; const char *nota; } campos[] = {
+        {0x5B7460 + 4 * id, 4, 0x006118E8, "# lista de ultimates (0x5B7460): a do personagem 88, tres \"Chakra Release\" sem cena"},
+        {0x5B75E0 + 2 * id, 2, 0x00CB, "# ultimate padrao (0x5B75E0, 2 bytes): o registro 203"},
+        {0x5C8FD2 + 4 * id, 1, 0x40, "# o bit 0x40 que liga o Chakra Release (0x5C8FD0, terceiro byte)"},
+        {0x5C91B0 + 8 * id, 4, static_cast<std::uint32_t>(est), "# estado aceito para soltar o chakra (0x5C91B0: valor e quantidade 1)"},
+        {0x5C91B4 + 8 * id, 4, 1, nullptr},
+    };
+    char b[64];
+    for (const auto &c : campos) {
+        if (est >= 0) {
+            if (c.nota) l.push_back(c.nota);
+            for (int lugar : {0, 1}) {
+                std::snprintf(b, sizeof b, "%d %08x %d %0*x", lugar, c.a, c.n, 2 * c.n, c.v);
+                l.push_back(b);
+            }
+        } else {  // original: os valores do jogo, uma vez (tiram o que um especial anterior deixou)
+            std::snprintf(b, sizeof b, "0 %08x %d %0*x", c.a, c.n, 2 * c.n, bytes_originais(c.a, c.n));
+            l.push_back(b);
+        }
+    }
+    std::ofstream f(pasta_mods() + "especial-" + p.cod + ".patch", std::ios::binary);
+    for (const std::string &x : l) f << x << "\r\n";
+    if (est >= 0) {  // os 3 registros de ultimate do 88, que os personagens com buff usam
+        std::ofstream r(pasta_mods() + "especial-registros.patch", std::ios::binary);
+        r << "# Os 3 registros de ultimate do personagem 88 (203, 204, 205; tabela carregada do disco em 0x920610,\r\n"
+          << "# so a cada quadro): o buff que eles dao. Gravado pelo painel F1.\r\n# estado: " << est << "\r\n";
+        for (std::uint32_t a : {0x9215FAu, 0x92160Eu, 0x921622u}) {
+            std::snprintf(b, sizeof b, "1 %08x 2 %04x", a, static_cast<unsigned>(est));
+            r << b << "\r\n";
+        }
+    }
+}
+// caixa com busca: escolhe um valor de uma lista
+bool escolher(const char *id, const std::vector<Opcao> &lista, int &valor) {
+    const Opcao *atual = nullptr;
+    for (const Opcao &o : lista)
+        if (o.valor == valor) atual = &o;
+    const std::string mostra = atual ? atual->texto : std::to_string(valor);
+    bool mudou = false;
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(400, 0), ImVec2(900, 500));
+    if (ImGui::BeginCombo(id, mostra.c_str(), ImGuiComboFlags_HeightLarge)) {
+        static char filtro[40] = "";
+        if (ImGui::IsWindowAppearing()) {
+            filtro[0] = 0;
+            ImGui::SetKeyboardFocusHere();
+        }
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##busca", "buscar (nome ou código: rasengan, kkw...)", filtro, sizeof filtro);
+        std::string f = filtro;
+        for (char &c : f) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (const Opcao &o : lista) {
+            std::string t = o.texto;
+            for (char &c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (!f.empty() && t.find(f) == std::string::npos) continue;
+            if (ImGui::Selectable(o.texto.c_str(), o.valor == valor)) {
+                valor = o.valor;
+                mudou = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return mudou;
+}
+void secao_habilidades(const Personagem &p) {
+    if (!ImGui::CollapsingHeader("Habilidades: jutsus, especial e item")) return;
+    if (pasta_mods().empty()) {
+        ImGui::TextDisabled("Sem pasta de mods (PS2_MODS).");
+        return;
+    }
+    if (!g_hab_lidas) ler_listas();
+    static int de = -1, cima = 0, baixo = 0, esp = -1, item = 0;
+    if (de != p.id) {  // valores atuais do personagem escolhido
+        de = p.id;
+        const auto j = valores_de("jutsus.txt", p.cod);
+        cima = j.size() >= 2 ? j[0] : 2 * p.id;
+        baixo = j.size() >= 2 ? j[1] : 2 * p.id + 1;
+        esp = especial_atual(p.cod);
+        const auto it = valores_de("itens.txt", p.cod);
+        item = it.empty() ? 0 : it[0];
+    }
+    if (ImGui::BeginTable("hab", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("o", ImGuiTableColumnFlags_WidthFixed, 190);
+        ImGui::TableSetupColumn("v");
+        const auto linha = [](const char *rot) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(rot);
+            ImGui::TableNextColumn();
+        };
+        linha(g_simbolos ? "Cima + ○ (jutsu 1)" : "Cima + O (jutsu 1)");
+        escolher("##cima", g_jutsus, cima);
+        linha(g_simbolos ? "Baixo + ○ (jutsu 2)" : "Baixo + O (jutsu 2)");
+        escolher("##baixo", g_jutsus, baixo);
+        linha(g_simbolos ? "Especial (△ + ○)" : "Especial (Tri + O)");
+        escolher("##esp", g_buffs, esp);
+        linha("Item (L2)");
+        escolher("##item", g_itens, item);
+        ImGui::EndTable();
+    }
+    if (cima % 2) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "O jutsu 1 é cha1 (número ímpar): o especial fica sem animação e o personagem trava parado.");
+    ImGui::TextDisabled("* = o jogo deixa trocar no Customize Jutsu. Uma escolha feita na tela Customize Jutsu do jogo vale mais que esta.\n"
+                        "Especial: todos os personagens com buff usam os mesmos 3 registros (os do 88), então vale o último buff escolhido.");
+    if (ImGui::Button("Aplicar habilidades")) {
+        const bool padrao = cima == 2 * p.id && baixo == 2 * p.id + 1;  // os dele: sem linha
+        trocar_linha("jutsus.txt", p.cod, padrao ? std::string() : p.cod + " " + std::to_string(cima) + " " + std::to_string(baixo),
+                     "# Jutsus: codigo, jutsu 1 (cima + bolinha), jutsu 2 (baixo + bolinha). Gravado tambem pelo painel F1.");
+        trocar_linha("itens.txt", p.cod, item ? p.cod + " " + std::to_string(item) : std::string(),
+                     "# Item proprio de arremesso (L2 na luta, infinito): codigo e item (mods\\lista-itens.txt).");
+        if (esp >= 0 || especial_atual(p.cod) >= 0) gravar_especial(p, esp);
+        ps2::mods::recarregar();
+        ps2::reload_patches_later();
+        g_msg = "Habilidades do " + p.cod + " gravadas. Volte para a seleção e escolha ele de novo.";
+    }
+}
+
+int g_origem_troca = 57;
+void botao_trocar(const Personagem &p, std::uint32_t it, const std::vector<Personagem> &lista) {
+    if (ImGui::SmallButton("Trocar")) ImGui::OpenPopup("trocar");
+    ImGui::SetItemTooltip("Troca este golpe inteiro (animações, avanço, alcance, acerto e dano)\npelo golpe de outro personagem.");
+    ImGui::SetNextWindowSizeConstraints(ImVec2(640, 0), ImVec2(900, 560));
+    if (!ImGui::BeginPopup("trocar")) return;
+    const Personagem *o = nullptr;
+    for (const Personagem &x : lista)
+        if (x.id == g_origem_troca) o = &x;
+    char prev[48];
+    std::snprintf(prev, sizeof prev, o ? "#%d  %s" : "#%d", g_origem_troca, o ? o->cod.c_str() : "");
+    ImGui::TextUnformatted("Pegar o golpe de:");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(200);
+    if (ImGui::BeginCombo("##de", prev)) {
+        for (const Personagem &x : lista) {
+            char r[48];
+            std::snprintf(r, sizeof r, "#%d  %s", x.id, x.cod.c_str());
+            if (x.id != p.id && ImGui::Selectable(r, x.id == g_origem_troca)) g_origem_troca = x.id;
+        }
+        ImGui::EndCombo();
+    }
+    if (o && o->id != p.id) {
+        const std::uint32_t f = o->ficha, n = r32(f + 0x28), cmds = r32(f + 0x2C), golpes = r32(f + 0x3C);
+        std::uint32_t nomes = 0;
+        if (o->id < 94) {
+            nomes = r32(kNomes + 4u * o->id);
+            if (nomes < 0x8F3D00 || nomes > 0x940000) nomes = 0;
+        }
+        if (ImGui::BeginTable("origem", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY, ImVec2(0, 420))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Golpe", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+            ImGui::TableSetupColumn("Botões (no dono)", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+            ImGui::TableSetupColumn("Partes", ImGuiTableColumnFlags_WidthFixed, 50);
+            ImGui::TableSetupColumn("Como fica", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+            ImGui::TableHeadersRow();
+            for (std::uint32_t i = 0; i < n && i < 256; ++i) {
+                const std::uint32_t c = cmds + 0x54 * i;
+                if (!(r32(c + 0x10) & 0x1)) continue;
+                const auto [ini, fim] = faixa(f, i);
+                bool ataque = false;
+                for (std::uint32_t g = ini; g < fim && !ataque; ++g)
+                    ataque = r32(golpes + 0x4C * g + 0x1C) == 0x12 && r32(golpes + 0x4C * g + 0x20) != 0x80018001u;
+                if (!ataque) continue;
+                std::string nome = nomes ? texto_em(r32(nomes + 4 * i)) : std::string();
+                bool no_ar = false;
+                const std::string b = botoes(cmds, n, i, no_ar);
+                if (nome.empty()) nome = std::string(no_ar ? "no ar: " : "") + b;
+                std::string motivo;
+                const int v = nivel_do_comando(*o, i, motivo);
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::BeginDisabled(v == 2);
+                if (ImGui::Selectable(nome.c_str(), false, ImGuiSelectableFlags_SpanAllColumns)) {
+                    trocar_comando(p, it, *o, i, nome + " (" + o->cod + ")");
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+                ImGui::TableNextColumn();
+                ImGui::Text("%s%s", no_ar ? "no ar: " : "", b.c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%u", fim - ini);
+                ImGui::TableNextColumn();
+                if (v == 0) ImGui::TextUnformatted("inteiro");
+                else if (v == 2) ImGui::TextDisabled("não dá para levar");
+                else ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), motivo == "clone" ? "o clone não aparece" : "a arma/efeito não aparece");
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        if (g_situacao.empty()) ImGui::TextDisabled("(A lista do que dá para levar sai na próxima vez que abrir pelo gravar-sessao.bat.)");
+    }
+    ImGui::EndPopup();
+}
+
 void ui() {
     static std::vector<Personagem> lista;
     static int contagem = 0;
     if (lista.empty() || ++contagem % 120 == 0) lista = listar();
+    lab_acompanhar();
 
     ImGui::SetNextWindowPos(ImVec2(30, 30), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(1100, 640), ImGuiCond_FirstUseEver);
@@ -400,6 +1261,9 @@ void ui() {
     }
     ImGui::SameLine();
     ImGui::Checkbox("Só os que têm nome", &g_so_com_nome);
+    ImGui::SameLine();
+    ImGui::Checkbox("Avançado", &g_avancado);
+    ImGui::SetItemTooltip("Mostra os detalhes de cada golpe (osso, quadros, animação) e o Laboratório.");
     if (!p) {
         ImGui::TextUnformatted("Personagem não encontrado na memória.");
         ImGui::End();
@@ -411,6 +1275,24 @@ void ui() {
     ImGui::SameLine();
     if (ImGui::Button("Desfazer")) desfazer(p->id);
     ImGui::SetItemTooltip("Volta os números deste personagem ao que eram ao abrir o jogo.");
+    ImGui::SameLine();
+    if (ImGui::Button("Voltar ao original")) ImGui::OpenPopup("voltar");
+    ImGui::SetItemTooltip("Tira tudo o que você mudou neste personagem (salvo ou não), inclusive os golpes trazidos de outros.");
+    if (ImGui::BeginPopup("voltar")) {
+        ImGui::Text("Tirar todas as mudanças do %s, inclusive as salvas?", p->cod.c_str());
+        ImGui::TextDisabled("O arquivo golpes-%s.patch vira .off (dá para trazer de volta tirando o .off).", p->cod.c_str());
+        if (ImGui::Button("Sim, voltar ao original")) {
+            voltar_ao_original(*p);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (g_lab.load() == 1) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.0f, 1.0f), "Montando...");
+    }
     if (!g_msg.empty()) ImGui::TextDisabled("%s", g_msg.c_str());
 
     const std::uint32_t f = p->ficha, n = r32(f + 0x28), cmds = r32(f + 0x2C);
@@ -423,9 +1305,16 @@ void ui() {
         if (nomes < 0x8F3D00 || nomes > 0x940000) nomes = 0;
     }
 
+    secao_habilidades(*p);
+    if (g_avancado) {
+        secao_laboratorio(*p, lista);
+    } else {
+        mostrar_avisos(p->cod);
+    }
+
     const ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
                                ImGuiTableFlags_SizingStretchProp;
-    if (ImGui::BeginTable("comandos", 10, tf, ImVec2(0, 0))) {
+    if (ImGui::BeginTable("comandos", g_avancado ? 11 : 8, tf, ImVec2(0, 0))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 34);
         ImGui::TableSetupColumn("Nome", ImGuiTableColumnFlags_WidthStretch, 2.2f);
@@ -434,9 +1323,12 @@ void ui() {
         ImGui::TableSetupColumn("Dano", ImGuiTableColumnFlags_WidthStretch, 0.9f);
         ImGui::TableSetupColumn("Avanço", ImGuiTableColumnFlags_WidthStretch, 0.9f);
         ImGui::TableSetupColumn("Alcance", ImGuiTableColumnFlags_WidthStretch, 0.9f);
-        ImGui::TableSetupColumn("Acerta com", ImGuiTableColumnFlags_WidthStretch, 1.3f);
-        ImGui::TableSetupColumn("Quadros", ImGuiTableColumnFlags_WidthStretch, 0.8f);
-        ImGui::TableSetupColumn("Animação", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        if (g_avancado) {
+            ImGui::TableSetupColumn("Acerta com", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+            ImGui::TableSetupColumn("Quadros", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+            ImGui::TableSetupColumn("Animação", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        }
+        ImGui::TableSetupColumn("Trocar", ImGuiTableColumnFlags_WidthFixed, 70);
         ImGui::TableHeadersRow();
         for (std::uint32_t i = 0; i < n && i < 256; ++i) {
             const std::uint32_t c = cmds + 0x54 * i;
@@ -463,6 +1355,10 @@ void ui() {
             ImGui::Text("%u", i);
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(nome.c_str());
+            if (const auto tr = g_trocas.find({p->id, i}); tr != g_trocas.end()) {
+                if (!nome.empty()) ImGui::SameLine();
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "%s %s", g_simbolos ? "→" : "->", tr->second.c_str());
+            }
             ImGui::TableNextColumn();
             bool no_ar = false;
             const std::string b = botoes(cmds, n, i, no_ar);
@@ -470,6 +1366,7 @@ void ui() {
             ImGui::TableNextColumn();
             if (no_ar) ImGui::TextColored(ImVec4(0.55f, 0.75f, 1.0f, 1.0f), "no ar: %s", b.c_str());
             else ImGui::TextUnformatted(b.c_str());
+            escolha_direcao(p->id, cmds, cmds_vivos, n, i);
             ImGui::TableNextColumn();
             campo_float("##dano", p->id, c + 0x24, na_copia(c + 0x24, cmds, cmds_vivos), kFatorDano, 0.1f, 999.0f, "Dano (como no contador do modo treino).");
             ImGui::TableNextColumn();
@@ -478,6 +1375,7 @@ void ui() {
             ImGui::TableNextColumn();
             if (ataque) campo_float("##raio", p->id, ataque + 0x24, na_copia(ataque + 0x24, golpes, golpes_vivos), 1.0f, 1.0f, 3000.0f, "Tamanho da bola de acerto (raio).");
             else ImGui::TextDisabled("-");
+            if (g_avancado) {
             ImGui::TableNextColumn();
             if (ataque) {
                 const std::string o = osso(r32(ataque + 0x28));
@@ -496,6 +1394,9 @@ void ui() {
             }
             ImGui::TableNextColumn();
             if (ataque) coluna_animacao(p->id, ataque, f);
+            }
+            ImGui::TableNextColumn();
+            if (ataque && (in & 0x1)) botao_trocar(*p, i, lista);
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -647,7 +1548,16 @@ ImDrawData *quadro(float w, float h) {
         }
 
     ImGui::NewFrame();
-    ui();
+    // um erro dentro do painel fecha o painel; o jogo continua
+    ImGuiErrorRecoveryState estado;
+    ImGui::ErrorRecoveryStoreState(&estado);
+    try {
+        ui();
+    } catch (...) {
+        ImGui::ErrorRecoveryTryToRecoverState(&estado);
+        g_aberto = false;
+        g_msg = "O painel teve um erro e foi fechado. Pode abrir de novo com F1.";
+    }
     ImGui::Render();
     return ImGui::GetDrawData();
 }

@@ -45,9 +45,31 @@ struct Mod {
     bool sized = false;     // entered in the game's list of unpacked sizes (gzlist)
     bool scene = false;     // ultimate scene "Dnn_..": its template comes from the numbers
     std::atomic<bool> read{false};
+    // reload while the game runs (painel F1): the file it came from, and what it replaced
+    std::filesystem::path path;
+    std::filesystem::file_time_type when{};
+    std::uintmax_t bytes = 0;
+    bool retired = false;                  // a newer copy took its place (still served: a read may be under way)
+    bool orig = false;                     // original folder entry known (to put back if the file goes away)
+    std::uint32_t orig_size = 0, orig_lba = 0;
+    std::uint32_t gz_node = 0, gz_orig = 0; // the gzlist node it sized and the size it had
 };
 
 std::vector<std::unique_ptr<Mod>> g_mods;
+std::mutex g_mods_mx;  // serve() may run on the disc thread while a reload adds a copy
+std::vector<std::pair<std::string, std::string>> g_codes;  // personagens.txt (new code, template code)
+// Past the end of the disc image: room for the files that do not fit in the Master Mode areas
+// and for every reloaded copy (the overlay answers those sectors; see disc::read).
+std::uint32_t g_virtual_abs = 0;  // first disc sector of that room (0 = not set yet)
+std::uint32_t g_virtual_next = 0; // next free volume sector there
+// DATA.CVM is made that much longer at start (the game takes its size once, at boot, and does
+// not read past it): 256 MB of room for files and reloaded copies
+constexpr std::uint32_t kVirtualRoom = 0x20000;
+std::atomic<bool> g_reload{false};
+bool g_placed = false;  // place_mods ran (the Master Mode areas were found)
+// files that left the folder: entries to put back, gzlist sizes to put back
+struct Restore { std::string name; std::uint32_t size, lba, gz_node, gz_size; };
+std::vector<Restore> g_restore;
 bool g_started = false, g_on = false;
 std::uint32_t g_cvm = 0;  // disc sector of DATA/DATA.CVM
 std::atomic<std::uint32_t> g_first{0}, g_end{0};  // disc sectors spanned by the mods' areas
@@ -385,6 +407,28 @@ void unlock() {
     }
 }
 
+void virtual_start() {
+    if (g_virtual_abs) return;
+    std::uint64_t past = disc::sector_count() + 0x100;
+    for (const Bank &b : g_banks) past = std::max<std::uint64_t>(past, b.lba + (b.data.size() + disc::kSector - 1) / disc::kSector);
+    g_virtual_abs = static_cast<std::uint32_t>((past + 0x10000) & ~0xFFFFull);
+    g_virtual_next = g_virtual_abs - g_cvm - kVolumeStart;
+}
+
+// a file that does not fit in the Master Mode areas (or a reloaded copy): past the end of the disc
+void place_virtual(Mod &m) {
+    virtual_start();
+    const std::uint32_t need = static_cast<std::uint32_t>((m.data.size() + disc::kSector - 1) / disc::kSector);
+    if (g_cvm + kVolumeStart + g_virtual_next + need > g_virtual_abs + kVirtualRoom) {
+        std::fprintf(stderr, "[mods] sem espaco para %s (%u setores)\n", m.name.c_str(), need);
+        return;
+    }
+    m.lba = g_virtual_next;
+    g_virtual_next += need + 16;
+    m.placed = true;
+    std::fprintf(stderr, "[mods] %s fora das areas: setor virtual %u (%u setores)\n", m.name.c_str(), g_cvm + kVolumeStart + m.lba, need);
+}
+
 void place_mods() {
     struct Area { std::uint32_t lba, sectors, used; const char *name; };
     std::vector<Area> areas;
@@ -414,8 +458,9 @@ void place_mods() {
             m->placed = true;
             break;
         }
-        if (!m->placed) std::fprintf(stderr, "[mods] sem espaco para %s (%u setores)\n", m->name.c_str(), need);
+        if (!m->placed) place_virtual(*m);
     }
+    g_placed = true;
     std::uint32_t first = ~0u, end = 0;
     for (const Area &a : areas) {
         if (!a.used) continue;
@@ -464,9 +509,17 @@ void apply(std::uint32_t t) {
     // whole entries after the header; an entry past it overwrites the next block's header.
     const std::uint32_t limit = std::min(rd32(t - 20), (rd32(t - 32) - 24) / kEntry);
     if (count < 2 || count > 4096 || limit < count || limit > 4096) return;
+    for (const Restore &r : g_restore)
+        for (std::uint32_t i = 2; i < count; ++i) {
+            const std::uint32_t e = t + i * kEntry;
+            if (name_is(e, r.name) && (rd32(e) != r.size || rd32(e + 8) != r.lba)) {
+                wr32(e, r.size);
+                wr32(e + 8, r.lba);
+            }
+        }
     for (auto &mp : g_mods) {
         Mod &m = *mp;
-        if (!m.placed) continue;
+        if (!m.placed || m.retired) continue;
         const std::uint32_t size = static_cast<std::uint32_t>(m.data.size());
         std::uint32_t found = 0, kind = 0;
         for (std::uint32_t i = 2; i < count; ++i) {
@@ -475,6 +528,11 @@ void apply(std::uint32_t t) {
             else if (!kind && !m.template_.empty() && name_is(e, m.template_)) kind = e;
         }
         if (found) {
+            if (!m.orig && rd32(found + 8) != m.lba) {
+                m.orig = true;
+                m.orig_size = rd32(found);
+                m.orig_lba = rd32(found + 8);
+            }
             if (rd32(found) != size || rd32(found + 8) != m.lba) {
                 wr32(found, size);
                 wr32(found + 8, m.lba);
@@ -532,8 +590,10 @@ bool serve_bank(std::uint32_t sector, void *out) {
 bool serve(std::uint32_t sector, void *out) {
     if (!g_banks.empty() && serve_bank(sector, out)) return true;
     if (g_log) note_read(sector);
-    if (sector < g_first.load(std::memory_order_relaxed) || sector >= g_end.load(std::memory_order_relaxed)) return false;
+    const bool virt = g_virtual_abs && sector >= g_virtual_abs;
+    if (!virt && (sector < g_first.load(std::memory_order_relaxed) || sector >= g_end.load(std::memory_order_relaxed))) return false;
     const std::uint32_t lba = sector - g_cvm - kVolumeStart;
+    const std::lock_guard<std::mutex> lock(g_mods_mx);
     for (auto &mp : g_mods) {
         Mod &m = *mp;
         if (!m.placed) continue;
@@ -547,6 +607,38 @@ bool serve(std::uint32_t sector, void *out) {
         return true;
     }
     return false;  // between or inside the areas but not a mod: the disc's own data
+}
+
+// jutsus.txt and itens.txt (read at start and again when the painel F1 saves abilities)
+void read_abilities(const char *dir) {
+    g_jutsus.clear();
+    g_items.clear();
+    {
+        std::ifstream list(std::filesystem::path(dir) / "jutsus.txt");
+        for (std::string line; std::getline(list, line);) {
+            if (const auto hash = line.find('#'); hash != std::string::npos) line.resize(hash);
+            std::istringstream words(line);
+            std::string code;
+            std::uint32_t j1 = 0, j2 = 0;
+            if (!(words >> code >> j1 >> j2) || code.size() != 3 || j1 >= 2 * kCodeCount || j2 >= 2 * kCodeCount) continue;
+            for (char &c : code) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            g_jutsus[code] = {j1, j2};
+            std::fprintf(stderr, "[mods] jutsus do %s: %u e %u\n", code.c_str(), j1, j2);
+        }
+    }
+    {
+        std::ifstream list(std::filesystem::path(dir) / "itens.txt");
+        for (std::string line; std::getline(list, line);) {
+            if (const auto hash = line.find('#'); hash != std::string::npos) line.resize(hash);
+            std::istringstream words(line);
+            std::string code;
+            std::uint32_t item = 0;
+            if (!(words >> code >> item) || code.size() != 3 || item == 0 || item > 0x7F) continue;
+            for (char &c : code) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            g_items[code] = item;
+            std::fprintf(stderr, "[mods] item do %s: %u\n", code.c_str(), item);
+        }
+    }
 }
 
 void start() {
@@ -584,32 +676,8 @@ void start() {
             }
         }
     }
-    {
-        std::ifstream list(std::filesystem::path(dir) / "jutsus.txt");
-        for (std::string line; std::getline(list, line);) {
-            if (const auto hash = line.find('#'); hash != std::string::npos) line.resize(hash);
-            std::istringstream words(line);
-            std::string code;
-            std::uint32_t j1 = 0, j2 = 0;
-            if (!(words >> code >> j1 >> j2) || code.size() != 3 || j1 >= 2 * kCodeCount || j2 >= 2 * kCodeCount) continue;
-            for (char &c : code) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-            g_jutsus[code] = {j1, j2};
-            std::fprintf(stderr, "[mods] jutsus do %s: %u e %u\n", code.c_str(), j1, j2);
-        }
-    }
-    {
-        std::ifstream list(std::filesystem::path(dir) / "itens.txt");
-        for (std::string line; std::getline(list, line);) {
-            if (const auto hash = line.find('#'); hash != std::string::npos) line.resize(hash);
-            std::istringstream words(line);
-            std::string code;
-            std::uint32_t item = 0;
-            if (!(words >> code >> item) || code.size() != 3 || item == 0 || item > 0x7F) continue;
-            for (char &c : code) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-            g_items[code] = item;
-            std::fprintf(stderr, "[mods] item do %s: %u\n", code.c_str(), item);
-        }
-    }
+    read_abilities(dir);
+    g_codes = codes;
     for (const auto &path : files) {
         std::ifstream in(path, std::ios::binary);
         std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -645,6 +713,9 @@ void start() {
         }
         auto m = std::make_unique<Mod>();
         m->name = name;
+        m->path = path;
+        m->when = std::filesystem::last_write_time(path, ec);
+        m->bytes = std::filesystem::file_size(path, ec);
         for (const auto &[code, model] : codes)
             if (name.size() > 4 && name.compare(1, 3, code) == 0) m->template_ = name.substr(0, 1) + model + name.substr(4);
         // Ultimate scenes are named by character number, not code ("D70_20.CCS" is the
@@ -679,6 +750,9 @@ void start() {
     }
     g_cvm = cvm->sector;
     g_on = true;
+    virtual_start();
+    disc::grow("DATA/DATA.CVM", (g_virtual_abs + kVirtualRoom - g_cvm) * disc::kSector);
+    std::fprintf(stderr, "[mods] area extra depois do disco: setores %u a %u\n", g_virtual_abs, g_virtual_abs + kVirtualRoom);
     if (const char *log = std::getenv("PS2_MODS_LOG"); log && *log && *log != '0') {
         g_log = true;
         std::fprintf(stderr, "[mods] registrando as leituras de arquivos\n");
@@ -741,13 +815,17 @@ void gz_sizes() {
     gz_dirs(kGzRoot, dirs, 0);
     for (auto &mp : g_mods) {
         Mod &m = *mp;
-        if (m.sized || m.data.size() < 18 || (m.scene && m.template_.empty())) continue;
+        if (m.sized || m.retired || m.data.size() < 18 || (m.scene && m.template_.empty())) continue;
         m.sized = true;
         std::uint32_t unpacked;  // gzip keeps the unpacked size in its last 4 bytes
         std::memcpy(&unpacked, m.data.data() + m.data.size() - 4, 4);
         const std::string name = lower(m.name), like = lower(m.template_);
         for (std::uint32_t dir : dirs) {
             if (const std::uint32_t f = gz_find(dir, name)) {
+                if (!m.gz_node) {
+                    m.gz_node = f;
+                    m.gz_orig = rd32(f + kGzSize);
+                }
                 if (rd32(f + kGzSize) != unpacked) {
                     std::fprintf(stderr, "[mods] tamanho de %s: %u -> %u\n", name.c_str(), rd32(f + kGzSize), unpacked);
                     wr32(f + kGzSize, unpacked);
@@ -805,6 +883,17 @@ void specials() {
             wr32(slot + 0x34, j2);
             std::fprintf(stderr, "[mods] jogador %u: especiais do personagem %u (%u e %u)\n", player, id, j1, j2);
         }
+        // the game's own characters (painel F1, Habilidades): the same, when the selection wrote
+        // the character's own jutsus (a choice made on the Customize Jutsu screen stays)
+        for (const auto &[code, js] : g_jutsus) {
+            if (std::find(g_new_codes.begin(), g_new_codes.end(), code) != g_new_codes.end()) continue;
+            const std::uint32_t id = id_of(code);
+            if (!id || now[0] != id || now[1] != 2 * id || now[2] != 2 * id + 1) continue;
+            if (now[1] == js.first && now[2] == js.second) continue;
+            wr32(slot + 0x30, js.first);
+            wr32(slot + 0x34, js.second);
+            std::fprintf(stderr, "[mods] jogador %u: jutsus do personagem %u (%u e %u)\n", player, id, js.first, js.second);
+        }
     }
 }
 
@@ -852,6 +941,13 @@ void items() {
             std::fprintf(stderr, "[mods] personagem %u: item %u (era %u)\n", id, item, slot);
         }
         slot = static_cast<std::uint8_t>(item);
+    }
+    for (const auto &[code, item] : g_items) {
+        if (std::find(g_new_codes.begin(), g_new_codes.end(), code) != g_new_codes.end()) continue;
+        const std::uint32_t id = id_of(code);
+        if (!item_entry(id)) continue;
+        std::uint8_t &slot = g_ram[kItemList + 4 * (id - 1) + 2];
+        if (slot != item) slot = static_cast<std::uint8_t>(item);
     }
 }
 
@@ -1029,6 +1125,73 @@ void scene_templates() {
     }
 }
 
+// The folder again (painel F1, after the Laboratorio rebuilt a file): a changed file gets a new
+// copy past the end of the disc and the folder entry points there; a file that left gives the
+// game its own file back. The game reads the new one the next time it loads the character.
+void reload() {
+    const char *dir = std::getenv("PS2_MODS");
+    if (!dir || !*dir) return;
+    std::error_code ec;
+    std::map<std::string, std::filesystem::path> now;
+    for (const auto &it : std::filesystem::directory_iterator(dir, ec)) {
+        if (!it.is_regular_file(ec)) continue;
+        std::string name = it.path().filename().string();
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        if (name.size() < 5 || name.size() >= kNameLen || name.compare(name.size() - 4, 4, ".CCS") != 0) continue;
+        now[name] = it.path();
+    }
+    std::vector<std::unique_ptr<Mod>> fresh;
+    const auto load = [&](const std::string &name, const std::filesystem::path &path, const Mod *old) {
+        std::ifstream in(path, std::ios::binary);
+        std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (data.size() < 18 || data[0] != 0x1F || data[1] != 0x8B) return false;
+        auto m = std::make_unique<Mod>();
+        m->name = name;
+        m->path = path;
+        m->when = std::filesystem::last_write_time(path, ec);
+        m->bytes = std::filesystem::file_size(path, ec);
+        m->data = std::move(data);
+        if (old) {
+            m->template_ = old->template_;
+            m->scene = old->scene;
+            m->orig = old->orig;
+            m->orig_size = old->orig_size;
+            m->orig_lba = old->orig_lba;
+            m->gz_node = old->gz_node;
+            m->gz_orig = old->gz_orig;
+        } else {
+            for (const auto &[code, model] : g_codes)
+                if (name.size() > 4 && name.compare(1, 3, code) == 0) m->template_ = name.substr(0, 1) + model + name.substr(4);
+        }
+        place_virtual(*m);
+        g_restore.erase(std::remove_if(g_restore.begin(), g_restore.end(), [&](const Restore &r) { return r.name == name; }), g_restore.end());
+        std::fprintf(stderr, "[mods] %s recarregado (%zu bytes)\n", name.c_str(), m->data.size());
+        fresh.push_back(std::move(m));
+        return true;
+    };
+    std::set<std::string> seen;
+    for (auto &mp : g_mods) {
+        Mod &m = *mp;
+        if (m.retired || m.scene) continue;
+        seen.insert(m.name);
+        const auto f = now.find(m.name);
+        if (f == now.end()) {
+            if (m.path.extension() != ".ccs" && m.path.extension() != ".CCS") continue;
+            m.retired = true;
+            if (m.orig) g_restore.push_back({m.name, m.orig_size, m.orig_lba, m.gz_node, m.gz_orig});
+            if (m.gz_node) wr32(m.gz_node + kGzSize, m.gz_orig);
+            std::fprintf(stderr, "[mods] %s saiu da pasta: o jogo volta ao arquivo dele\n", m.name.c_str());
+            continue;
+        }
+        if (std::filesystem::last_write_time(f->second, ec) == m.when && std::filesystem::file_size(f->second, ec) == m.bytes) continue;
+        if (load(m.name, f->second, &m)) m.retired = true;
+    }
+    for (const auto &[name, path] : now)
+        if (!seen.count(name)) load(name, path, nullptr);
+    const std::lock_guard<std::mutex> lock(g_mods_mx);
+    for (auto &m : fresh) g_mods.push_back(std::move(m));
+}
+
 void on_frame() {
     if (!g_started) start();
     if (!g_on) return;
@@ -1051,15 +1214,21 @@ void on_frame() {
     if (g_frame % 30 == 1 || (!g_fighters.empty() && !g_fighters[0].written)) write_fighters();
     entities();
     if (!g_new_ids.empty()) {
-        specials();
         cutin_flags();
-        items();
         sounds();
     }
-    if (!g_end.load()) place_mods();
-    if (!g_end.load()) return;
+    if (!g_new_ids.empty() || !g_jutsus.empty()) specials();
+    if (!g_new_ids.empty() || !g_items.empty()) items();
+    if (!g_placed) place_mods();
+    if (!g_placed) return;
+    if (g_reload.exchange(false)) {
+        if (const char *dir = std::getenv("PS2_MODS"); dir && *dir) read_abilities(dir);
+        reload();
+    }
     gz_sizes();
     for (std::uint32_t t : g_tables) apply(t);
 }
+
+void recarregar() { g_reload.store(true); }
 
 }
