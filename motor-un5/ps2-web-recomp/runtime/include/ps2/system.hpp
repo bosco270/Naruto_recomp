@@ -103,6 +103,10 @@ bool halted();
 bool screen_wide();
 // F8 com PS2_FOTOS=pasta: grava a memoria do EE no fim do quadro atual (estudo do jogo).
 void request_memory_snapshot();
+// Estudio de golpes: pausa a luta (F3) e anda um quadro do jogo por vez (F4). Qualquer thread.
+void pausar(bool sim);
+bool pausado();
+void avancar_quadro();
 const std::string &halt_reason();
 std::uint64_t frame_count();
 // Starts a PS2_CAPTURE=tecla capture (F9 in the game window).

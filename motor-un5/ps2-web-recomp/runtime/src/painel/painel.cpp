@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -444,8 +445,11 @@ void lab_acompanhar() {
     ps2::mods::recarregar();
     g_avisos_lidos = false;
     g_situacao_lida = false;
-    g_msg = e == 2 ? "Pronto! Volte para a seleção e escolha o personagem de novo: os golpes novos já estão nele."
-                   : "A montagem deu erro: veja mods\\laboratorio.log.";
+    const std::string fim = e == 2 ? "Pronto! Volte para a seleção e escolha o personagem de novo."
+                                   : "A montagem deu erro: veja mods\\laboratorio.log.";
+    // a mensagem de quem pediu a montagem (troca, Laboratorio, Voltar ao original) continua, com o fim
+    const std::size_t montando = g_msg.find(" Montando");
+    g_msg = (montando != std::string::npos ? g_msg.substr(0, montando) : g_msg) + (g_msg.empty() ? "" : " ") + fim;
 }
 
 void secao_laboratorio(const Personagem &p, const std::vector<Personagem> &lista) {
@@ -1068,6 +1072,7 @@ void gravar_especial(const Personagem &p, int est) {
     }
 }
 // caixa com busca: escolhe um valor de uma lista
+char g_hab_busca[40] = "";  // busca de cima: filtra as quatro listas de uma vez
 bool escolher(const char *id, const std::vector<Opcao> &lista, int &valor) {
     const Opcao *atual = nullptr;
     for (const Opcao &o : lista)
@@ -1084,17 +1089,22 @@ bool escolher(const char *id, const std::vector<Opcao> &lista, int &valor) {
         }
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputTextWithHint("##busca", "buscar (nome ou código: rasengan, kkw...)", filtro, sizeof filtro);
-        std::string f = filtro;
+        std::string f = filtro, g = g_hab_busca;
         for (char &c : f) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char &c : g) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        int mostrados = 0;
         for (const Opcao &o : lista) {
             std::string t = o.texto;
             for (char &c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (!f.empty() && t.find(f) == std::string::npos) continue;
+            // a escolhida aparece sempre; o resto passa pelas duas buscas
+            if (o.valor != valor && ((!f.empty() && t.find(f) == std::string::npos) || (!g.empty() && t.find(g) == std::string::npos))) continue;
+            ++mostrados;
             if (ImGui::Selectable(o.texto.c_str(), o.valor == valor)) {
                 valor = o.valor;
                 mudou = true;
             }
         }
+        if (mostrados <= 1 && (filtro[0] || g_hab_busca[0])) ImGui::TextDisabled("Nada com esse texto.");
         ImGui::EndCombo();
     }
     return mudou;
@@ -1115,6 +1125,12 @@ void secao_habilidades(const Personagem &p) {
         esp = especial_atual(p.cod);
         const auto it = valores_de("itens.txt", p.cod);
         item = it.empty() ? 0 : it[0];
+    }
+    ImGui::SetNextItemWidth(360);
+    ImGui::InputTextWithHint("##habbusca", "Buscar nas listas abaixo (rasengan, chidori, kkw, kunai...)", g_hab_busca, sizeof g_hab_busca);
+    if (g_hab_busca[0]) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Limpar")) g_hab_busca[0] = 0;
     }
     if (ImGui::BeginTable("hab", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("o", ImGuiTableColumnFlags_WidthFixed, 190);
@@ -1228,6 +1244,522 @@ void botao_trocar(const Personagem &p, std::uint32_t it, const std::vector<Perso
     ImGui::EndPopup();
 }
 
+// ---- estudio de golpes, aba Golpe (03/12): a bola de acerto por cima da luta e a faixa de quadros
+// Achado nas fotos do teste 5b (03/12, rajada de 10 em 10 quadros, Kakashi socando o Naruto):
+//  0x61989C -> camera (0xB3ECA0): +0x40 matriz mundo -> tela (ponto em linha vezes a matriz, divide
+//              por w; tela em unidades do GS com centro 2048), +0x200 e +0x210 = cantos da imagem
+//              (1792,1824 e 2304,2272: 512 x 448)
+//  lutador: +0x30/+0x34/+0x38 posicao (x, profundidade, altura), +0x48 para onde olha (+-pi/2),
+//           +0x8C id, +0xC8 lista de golpes da ficha, +0xCC copia viva dos golpes,
+//           +0x1C0 quadro atual (short: e por ele que o jogo liga o acerto), +0xB84 animacoes
+//           prontas (+0x00 -> nome, +0x0C quantos quadros), +0xB8C animacao atual (posicao),
+//           +0xA4C comando atual, +0xA50 -> bloco de acerto do golpe atual (golpe +0x1C; o
+//           segundo bloco fica 0x18 depois), +0xE6C modelo: +0x98 lista de ossos (+0x00 matriz no
+//           mundo, posicao em +0x30; +0x90 -> nome), +0xC98/+0xCA0 raio e lugar da bola que o jogo
+//           calculou (so x e altura; a profundidade fica 0)
+//  bloco de acerto: +0x00 tipo (0x12 ataque, 0x28 sem acerto), +0x04 quadros (inicio | fim<<16),
+//           +0x08 raio, +0x0C -> nome do osso ("" = corpo), +0x10/+0x14 deslocamento (frente, altura)
+// O choque do jogo e no plano x/altura: a bola e um circulo nesse plano, preso ao osso.
+constexpr std::uint32_t kCamera = 0x61989C;
+std::atomic<bool> g_bolas{false};
+bool g_bola_jogo = false;  // desenha tambem a bola que o jogo calculou (conferencia)
+bool g_esqueleto = false;  // desenha os ossos (confere se o desenho cai em cima do personagem)
+
+struct Lutador {
+    std::uint32_t obj;
+    int id;
+    std::uint32_t ficha;
+};
+
+bool lutador_valido(std::uint32_t obj, Lutador &l) {
+    if (!na_ram(obj) || !na_ram(obj + 0xF00)) return false;
+    const std::uint32_t id = r32(obj + 0x8C);
+    if (id < 1 || id >= 128) return false;
+    const std::uint32_t f = r32(kFichas + 8u * id + 4u);
+    if (!na_ram(f) || r32(obj + 0xC8) != r32(f + 0x3C)) return false;
+    const std::uint32_t m = r32(obj + 0xE6C);
+    if (!na_ram(m) || !na_ram(r32(m + 0x98))) return false;
+    l = {obj, static_cast<int>(id), f};
+    return true;
+}
+
+std::vector<Lutador> lutadores_na_luta() {
+    std::vector<Lutador> v;
+    auto um = [&](std::uint32_t obj) {
+        for (const Lutador &x : v)
+            if (x.obj == obj) return;
+        Lutador l;
+        if (v.size() < 4 && lutador_valido(obj, l)) v.push_back(l);
+    };
+    for (std::uint32_t o : ps2::mods::lutadores()) um(o);
+    // sem a sonda: a copia viva dos comandos fica dentro do objeto (+0x1154)
+    for (int id = 1; id < 128; ++id) {
+        const std::uint32_t f = r32(kFichas + 8u * id + 4u);
+        if (!na_ram(f)) continue;
+        const std::uint32_t c = r32(f + 0x30);
+        if (c >= 0x1154 && na_ram(c)) um(c - 0x1154);
+    }
+    return v;
+}
+
+// tela do jogo: matriz da camera e onde a imagem fica na janela (16:9 ou 4:3, centrada)
+struct Tela {
+    float m[16];
+    float x0 = 1792, y0 = 1824, x1 = 2304, y1 = 2272;
+    float ox = 0, oy = 0, w = 0, h = 0;
+    bool ok = false;
+};
+
+Tela tela_do_jogo(float W, float H) {
+    Tela t;
+    const std::uint32_t cam = r32(kCamera) & 0x1FFFFFFFu;
+    if (!na_ram(cam) || !na_ram(cam + 0x220)) return t;
+    for (int i = 0; i < 16; ++i) {
+        t.m[i] = rf(cam + 0x40 + 4u * i);
+        if (!std::isfinite(t.m[i])) return t;
+    }
+    const float x0 = rf(cam + 0x200), y0 = rf(cam + 0x204), x1 = rf(cam + 0x210), y1 = rf(cam + 0x214);
+    if (x1 - x0 > 64 && x1 - x0 < 2048 && y1 - y0 > 64 && y1 - y0 < 2048) {
+        t.x0 = x0;
+        t.y0 = y0;
+        t.x1 = x1;
+        t.y1 = y1;
+    }
+    const float aspecto = ps2::screen_wide() ? 16.0f / 9.0f : 4.0f / 3.0f;
+    t.w = std::min(W, H * aspecto);
+    t.h = t.w / aspecto;
+    t.ox = (W - t.w) * 0.5f;
+    t.oy = (H - t.h) * 0.5f;
+    t.ok = true;
+    return t;
+}
+
+bool projetar(const Tela &t, float x, float y, float z, ImVec2 &p) {
+    const float *m = t.m;
+    const float X = x * m[0] + y * m[4] + z * m[8] + m[12];
+    const float Y = x * m[1] + y * m[5] + z * m[9] + m[13];
+    const float W = x * m[3] + y * m[7] + z * m[11] + m[15];
+    if (!(W > 1e-3f)) return false;
+    p.x = t.ox + (X / W - t.x0) / (t.x1 - t.x0) * t.w;
+    p.y = t.oy + (Y / W - t.y0) / (t.y1 - t.y0) * t.h;
+    return std::isfinite(p.x) && std::isfinite(p.y) && std::fabs(p.x) < 1e5f && std::fabs(p.y) < 1e5f;
+}
+
+// posicao no mundo do osso (nome completo, "OBJ_2cmn00t0 l forearm") no esqueleto do lutador
+bool posicao_do_osso(std::uint32_t obj, const std::string &nome, float out[3]) {
+    const std::uint32_t m = r32(obj + 0xE6C), lista = r32(m + 0x98);
+    if (!na_ram(lista)) return false;
+    std::uint32_t n = r32(m + 0x9C) & 0xFFFFu;
+    if (n == 0 || n > 128) n = 128;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const std::uint32_t no = r32(lista + 4 * i);
+        if (!na_ram(no) || !na_ram(no + 0x90)) break;
+        if (texto_em(r32(no + 0x90), 48) != nome) continue;
+        for (int k = 0; k < 3; ++k) out[k] = rf(no + 0x30 + 4u * k);
+        if (out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f) return false;
+        return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+    }
+    return false;
+}
+
+// ossos que um golpe pode usar: o nome fica num texto fixo do executavel (vale nas proximas sessoes)
+struct Osso {
+    const char *nome;  // como no jogo
+    const char *pt;    // como aparece no painel
+    std::uint32_t texto;
+};
+const Osso kOssos[] = {
+    {"", "corpo (sem osso)", 0x6105C0},
+    {"OBJ_2cmn00t0 r hand", "mão direita", 0x4403D0},
+    {"OBJ_2cmn00t0 r finger0", "dedos da mão direita", 0x41C380},
+    {"OBJ_2cmn00t0 r forearm", "antebraço direito", 0x459360},
+    {"OBJ_2cmn00t0 r upperarm", "braço direito", 0x4C26C0},
+    {"OBJ_2cmn00t0 r clavicle", "ombro direito", 0x426FC0},
+    {"OBJ_2cmn00t0 l hand", "mão esquerda", 0x4690B0},
+    {"OBJ_2cmn00t0 l finger0", "dedos da mão esquerda", 0x41C480},
+    {"OBJ_2cmn00t0 l forearm", "antebraço esquerdo", 0x41C340},
+    {"OBJ_2cmn00t0 l upperarm", "braço esquerdo", 0x464830},
+    {"OBJ_2cmn00t0 l clavicle", "ombro esquerdo", 0x41C360},
+    {"OBJ_2cmn00t0 r foot", "pé direito", 0x41C4A0},
+    {"OBJ_2cmn00t0 r calf", "canela direita", 0x426FE0},
+    {"OBJ_2cmn00t0 r thigh", "coxa direita", 0x498860},
+    {"OBJ_2cmn00t0 l foot", "pé esquerdo", 0x41C320},
+    {"OBJ_2cmn00t0 l calf", "canela esquerda", 0x41C500},
+    {"OBJ_2cmn00t0 l thigh", "coxa esquerda", 0x46F6A0},
+    {"OBJ_2cmn00t0 head", "cabeça", 0x42B920},
+    {"OBJ_2cmn00t0 neck", "pescoço", 0x41B220},
+    {"OBJ_2cmn00t0 spine1", "peito", 0x4CB970},
+    {"OBJ_2cmn00t0 spine", "barriga", 0x41C3C0},
+    {"OBJ_2cmn00t0 pelvis", "quadril", 0x41C3A0},
+};
+
+std::string osso_pt(const std::string &nome) {
+    for (const Osso &o : kOssos)
+        if (nome == o.nome) return o.pt;
+    if (nome.empty()) return "corpo (sem osso)";
+    const auto p = nome.find(' ');
+    return p == std::string::npos ? nome : nome.substr(p + 1);
+}
+
+// um bloco de acerto como o jogo usa
+struct Acerto {
+    std::uint32_t bloco = 0;  // endereco (copia viva)
+    int ini = 0, fim = 0;     // quadros (fim < 0: ate o fim da animacao)
+    bool todos = false;       // acerta em todos os quadros
+    float raio = 0;
+    std::string osso;         // nome completo ("" = corpo)
+    float frente = 0, alto = 0;
+};
+
+bool ler_acerto(std::uint32_t b, Acerto &a) {
+    if (!na_ram(b) || !na_ram(b + 0x18)) return false;
+    if (r32(b) != 0x12) return false;
+    const std::uint32_t q = r32(b + 4);
+    a.bloco = b;
+    a.todos = q == 0xFFFFFFFFu;
+    a.ini = static_cast<int>(q & 0xFFFF);
+    a.fim = static_cast<int>(q >> 16);
+    if (!a.todos && a.ini >= 0x8000) return false;  // sem acerto (0x8001) ou marca especial
+    if (a.fim >= 0x8000) a.fim = -1;
+    a.raio = rf(b + 8);
+    if (!(a.raio > 0 && a.raio < 5000)) return false;
+    a.osso = texto_em(r32(b + 0xC), 48);
+    a.frente = rf(b + 0x10);
+    a.alto = rf(b + 0x14);
+    if (!std::isfinite(a.frente) || std::fabs(a.frente) > 5000) a.frente = 0;
+    if (!std::isfinite(a.alto) || std::fabs(a.alto) > 5000) a.alto = 0;
+    return true;
+}
+
+// o golpe que o lutador esta fazendo agora
+struct GolpeAgora {
+    std::uint32_t golpe = 0;  // copia viva
+    int indice = -1;          // posicao na lista de golpes da ficha
+    std::uint32_t comando = 0;
+    int quadro = 0, quadros = 0;
+    std::string anim;
+    Acerto ac[2];
+    int n = 0;  // blocos de acerto validos
+};
+
+int quadros_da_animacao(std::uint32_t obj, std::string *nome) {
+    const std::uint32_t lista = r32(obj + 0xB84);
+    const std::uint32_t i = r32(obj + 0xB8C) & 0xFFFF;
+    if (!na_ram(lista) || i > 1024) return 0;
+    const std::uint32_t a = r32(lista + 4 * i);
+    if (!na_ram(a)) return 0;
+    if (nome) *nome = texto_em(r32(a), 32);
+    const std::uint32_t q = r32(a + 0xC);
+    return q > 0 && q < 2000 ? static_cast<int>(q) : 0;
+}
+
+bool golpe_agora(const Lutador &l, GolpeAgora &g) {
+    const std::uint32_t b = r32(l.obj + 0xA50);
+    if (!na_ram(b) || b < 0x1C) return false;
+    g.golpe = b - 0x1C;
+    if ((r32(g.golpe) & 0xFFFF) == 0xFFFF) return false;  // fim da sequencia: nenhum golpe agora
+    const std::uint32_t ng = r32(l.ficha + 0x38);
+    for (std::uint32_t base : {r32(l.obj + 0xCC), r32(l.ficha + 0x40)})
+        if (na_ram(base) && g.golpe >= base && (g.golpe - base) % 0x4C == 0 && (g.golpe - base) / 0x4C < ng) {
+            g.indice = static_cast<int>((g.golpe - base) / 0x4C);
+            break;
+        }
+    g.comando = r32(l.obj + 0xA4C);
+    g.quadro = static_cast<std::int16_t>(r32(l.obj + 0x1C0) & 0xFFFF);
+    g.quadros = quadros_da_animacao(l.obj, &g.anim);
+    g.n = 0;
+    for (std::uint32_t off : {0x1Cu, 0x34u}) {
+        Acerto a;
+        if (ler_acerto(g.golpe + off, a)) g.ac[g.n++] = a;
+    }
+    return true;
+}
+
+bool acerto_ligado(const Acerto &a, int quadro) {
+    if (a.todos) return true;
+    return quadro >= a.ini && (a.fim < 0 || quadro <= a.fim);
+}
+
+// onde fica a bola: no osso (ou no corpo), mais o deslocamento para a frente e para cima
+bool centro_da_bola(const Lutador &l, const Acerto &a, float c[3]) {
+    if (a.osso.empty() || !posicao_do_osso(l.obj, a.osso, c)) {
+        if (!a.osso.empty()) return false;  // osso de outro modelo (invocacao, arma): ainda nao
+        for (int k = 0; k < 3; ++k) c[k] = rf(l.obj + 0x30 + 4u * k);
+    }
+    const float olha = std::sin(rf(l.obj + 0x48));
+    c[0] += a.frente * (std::isfinite(olha) ? olha : 1.0f);
+    c[2] += a.alto;
+    return std::isfinite(c[0]) && std::isfinite(c[2]);
+}
+
+// ossos do lutador: um ponto em cada junta e uma linha ate o osso pai (+0x80)
+void desenhar_esqueleto(ImDrawList *dl, const Tela &t, std::uint32_t obj) {
+    const std::uint32_t m = r32(obj + 0xE6C), lista = r32(m + 0x98);
+    if (!na_ram(lista)) return;
+    std::uint32_t n = r32(m + 0x9C) & 0xFFFFu;
+    if (n == 0 || n > 128) n = 128;
+    std::map<std::uint32_t, ImVec2> pos;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const std::uint32_t no = r32(lista + 4 * i);
+        if (!na_ram(no) || !na_ram(no + 0x90)) break;
+        if (texto_em(r32(no + 0x90), 48).empty()) continue;
+        const float x = rf(no + 0x30), y = rf(no + 0x34), z = rf(no + 0x38);
+        // ossos sem uso (rabo, pano) ficam parados perto da origem, longe do lutador: fora
+        if (std::fabs(x - rf(obj + 0x30)) > 400.0f || std::fabs(z - rf(obj + 0x38)) > 500.0f) continue;
+        ImVec2 p;
+        if (projetar(t, x, y, z, p)) pos[no] = p;
+    }
+    for (const auto &[no, p] : pos) {
+        const auto pai = pos.find(r32(no + 0x80));
+        if (pai != pos.end()) dl->AddLine(pai->second, p, IM_COL32(120, 255, 160, 200), 1.5f);
+        dl->AddCircleFilled(p, 2.5f, IM_COL32(255, 255, 255, 220));
+    }
+}
+
+// circulo de raio r no plano x/altura em volta de c, na tela
+void desenhar_circulo(ImDrawList *dl, const Tela &t, const float c[3], float r, ImU32 linha, ImU32 cheio, float grossura) {
+    constexpr int kPontos = 40;
+    ImVec2 pts[kPontos];
+    for (int i = 0; i < kPontos; ++i) {
+        const float ang = 6.2831853f * static_cast<float>(i) / kPontos;
+        if (!projetar(t, c[0] + r * std::cos(ang), c[1], c[2] + r * std::sin(ang), pts[i])) return;
+    }
+    if (cheio) dl->AddConvexPolyFilled(pts, kPontos, cheio);
+    dl->AddPolyline(pts, kPontos, linha, ImDrawFlags_Closed, grossura);
+}
+
+// ultimo golpe com acerto visto em cada personagem (para mexer depois que o golpe acaba)
+struct Ultimo {
+    std::uint32_t obj = 0, golpe = 0;
+    int indice = -1;
+    std::uint32_t comando = 0;
+    int quadros = 0;
+    std::string anim;
+};
+std::map<int, Ultimo> g_ultimo;
+std::vector<Lutador> g_na_luta;              // lutadores achados neste quadro (painel ou bolas ligados)
+std::atomic<bool> g_escolher_lutador{false};  // F1 acabou de abrir: escolher quem esta lutando
+
+void acompanhar(const std::vector<Lutador> &lut) {
+    for (const Lutador &l : lut) {
+        GolpeAgora g;
+        if (!golpe_agora(l, g) || g.n == 0) continue;
+        Ultimo &u = g_ultimo[l.id];
+        u.obj = l.obj;
+        u.golpe = g.golpe;
+        u.indice = g.indice;
+        u.comando = g.comando;
+        u.quadros = g.quadros;
+        u.anim = g.anim;
+    }
+}
+
+void desenhar_bolas(const std::vector<Lutador> &lut, float W, float H) {
+    const Tela t = tela_do_jogo(W, H);
+    if (!t.ok) return;
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    float y_texto = t.oy + 8;
+    if (ps2::pausado()) {
+        const char *aviso = "PAUSADO   F3 continua   F4 anda um quadro";
+        dl->AddRectFilled(ImVec2(t.ox + 6, y_texto - 2), ImVec2(t.ox + 14 + ImGui::CalcTextSize(aviso).x, y_texto + ImGui::GetTextLineHeight() + 2),
+                          IM_COL32(120, 20, 20, 200), 4.0f);
+        dl->AddText(ImVec2(t.ox + 10, y_texto), IM_COL32(255, 255, 255, 255), aviso);
+        y_texto += ImGui::GetTextLineHeight() + 6;
+    }
+    for (const Lutador &l : lut) {
+        GolpeAgora g;
+        const bool tem = golpe_agora(l, g);
+        const std::string arq = texto_em(r32(l.ficha + 0x08), 24);
+        const std::string cod = arq.size() >= 4 ? arq.substr(1, 3) : std::string("?");
+        char linha[200];
+        if (tem && g.n) {
+            const Acerto &a = g.ac[0];
+            char faixa[40];
+            if (a.todos) std::snprintf(faixa, sizeof faixa, "todos");
+            else if (a.fim < 0) std::snprintf(faixa, sizeof faixa, "%d até o fim", a.ini);
+            else std::snprintf(faixa, sizeof faixa, "%d a %d", a.ini, a.fim);
+            std::snprintf(linha, sizeof linha, "%s  golpe %d  %s  quadro %d de %d  acerto %s", cod.c_str(), g.indice, g.anim.c_str(), g.quadro,
+                          g.quadros, faixa);
+        } else if (tem) {
+            std::snprintf(linha, sizeof linha, "%s  golpe %d  %s  quadro %d de %d  (sem acerto)", cod.c_str(), g.indice, g.anim.c_str(), g.quadro, g.quadros);
+        } else {
+            std::snprintf(linha, sizeof linha, "%s", cod.c_str());
+        }
+        dl->AddRectFilled(ImVec2(t.ox + 6, y_texto - 2), ImVec2(t.ox + 14 + ImGui::CalcTextSize(linha).x, y_texto + ImGui::GetTextLineHeight() + 2),
+                          IM_COL32(0, 0, 0, 150), 4.0f);
+        dl->AddText(ImVec2(t.ox + 10, y_texto), IM_COL32(255, 255, 255, 230), linha);
+        y_texto += ImGui::GetTextLineHeight() + 6;
+        if (g_esqueleto) desenhar_esqueleto(dl, t, l.obj);
+        if (!tem) continue;
+        for (int k = 0; k < g.n; ++k) {
+            const Acerto &a = g.ac[k];
+            float c[3];
+            if (!centro_da_bola(l, a, c)) continue;
+            const bool ligado = acerto_ligado(a, g.quadro);
+            const bool antes = !a.todos && g.quadro < a.ini;
+            ImU32 cor, cheio = 0;
+            float gr = 2.0f;
+            if (ligado) {
+                cor = k ? IM_COL32(255, 150, 40, 255) : IM_COL32(255, 60, 60, 255);
+                cheio = k ? IM_COL32(255, 150, 40, 80) : IM_COL32(255, 40, 40, 90);
+                gr = 3.0f;
+            } else if (antes) {
+                cor = IM_COL32(255, 230, 80, 200);
+            } else {
+                cor = IM_COL32(170, 170, 170, 120);
+            }
+            desenhar_circulo(dl, t, c, a.raio, cor, cheio, gr);
+            ImVec2 p;
+            if (projetar(t, c[0], c[1], c[2], p)) dl->AddCircleFilled(p, 3.0f, cor);
+        }
+        // a bola que o jogo calculou neste quadro (so x e altura)
+        if (g_bola_jogo && g.n && acerto_ligado(g.ac[0], g.quadro)) {
+            const float r = rf(l.obj + 0xC98);
+            const float c[3] = {rf(l.obj + 0xCA0), 0.0f, rf(l.obj + 0xCA8)};
+            if (r > 0 && r < 5000) desenhar_circulo(dl, t, c, r, IM_COL32(80, 220, 255, 230), 0, 1.5f);
+        }
+    }
+}
+
+// ---- secao do painel: o golpe ao vivo (faixa de quadros, quadros do acerto, raio e osso)
+const Ultimo *ultimo_de(int id) {
+    const auto it = g_ultimo.find(id);
+    return it == g_ultimo.end() ? nullptr : &it->second;
+}
+
+void escolha_osso(int id, std::uint32_t campo, std::uint32_t copia) {
+    const std::string agora = texto_em(r32(copia ? copia : campo), 48);
+    ImGui::SetNextItemWidth(260);
+    if (ImGui::BeginCombo("Osso", osso_pt(agora).c_str())) {
+        for (const Osso &o : kOssos) {
+            if (texto_em(o.texto, 48) != o.nome) continue;  // executavel diferente: nao oferece
+            if (ImGui::Selectable(o.pt, agora == o.nome)) gravar32(id, campo, copia, o.texto);
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Parte do corpo onde fica a bola de acerto.\n(%s)", agora.empty() ? "corpo" : agora.c_str());
+}
+
+// faixa de quadros: arraste para marcar os quadros do acerto
+void faixa_de_quadros(int id, std::uint32_t campo, std::uint32_t copia, int quadros, int quadro_agora) {
+    const std::uint32_t q = r32(copia ? copia : campo);
+    int ini = static_cast<int>(q & 0xFFFF), fim = static_cast<int>(q >> 16);
+    const bool todos = q == 0xFFFFFFFFu;
+    if (fim >= 0x8000) fim = quadros - 1;
+    const int n = std::clamp(quadros > 0 ? quadros : std::max(fim + 4, 12), 1, 300);
+    const float largura = ImGui::GetContentRegionAvail().x;
+    const float cel = std::clamp(largura / static_cast<float>(n), 6.0f, 28.0f), alto = 30.0f;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("faixa", ImVec2(cel * n, alto + ImGui::GetTextLineHeight()));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    static int ancora = -1;
+    const int sob = std::clamp(static_cast<int>((ImGui::GetIO().MousePos.x - p0.x) / cel), 0, n - 1);
+    if (ImGui::IsItemActivated()) ancora = sob;
+    if (ImGui::IsItemActive() && ancora >= 0) {
+        ini = std::min(ancora, sob);
+        fim = std::max(ancora, sob);
+        const std::uint32_t novo = static_cast<std::uint32_t>(ini) | (static_cast<std::uint32_t>(fim) << 16);
+        if (novo != q) gravar32(id, campo, copia, novo);
+    }
+    if (ImGui::IsItemDeactivated()) ancora = -1;
+    for (int i = 0; i < n; ++i) {
+        const ImVec2 a(p0.x + cel * i, p0.y), b(p0.x + cel * (i + 1) - 1, p0.y + alto);
+        const bool dentro = todos || (i >= ini && i <= fim && ini < 0x8000);
+        dl->AddRectFilled(a, b, dentro ? IM_COL32(220, 50, 50, 230) : IM_COL32(60, 60, 70, 230), 2.0f);
+        if (i == quadro_agora) dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), 2.0f, 0, 2.5f);
+        if (i % 5 == 0) {
+            char t[8];
+            std::snprintf(t, sizeof t, "%d", i);
+            dl->AddText(ImVec2(a.x, b.y + 1), IM_COL32(200, 200, 200, 255), t);
+        }
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Quadro %d. Arraste na faixa para marcar os quadros em que o golpe acerta.\nVermelho = acerta; contorno branco = quadro de agora.", sob);
+}
+
+void secao_golpe_ao_vivo(const Personagem &p) {
+    if (!ImGui::CollapsingHeader("Golpe ao vivo (bola de acerto e quadros)")) return;
+    ImGui::TextWrapped("Como usar: faça um golpe na luta. Ele aparece aqui embaixo. A faixa mostra os quadros da animação, do começo "
+                       "ao fim; os quadrados vermelhos são os quadros em que o golpe machuca. Arraste com o mouse em cima da faixa "
+                       "para escolher esses quadros e faça o golpe de novo para ver.");
+    ImGui::TextWrapped("Na luta (F2): bola amarela = o golpe ainda vai machucar; vermelha = está machucando agora (quem encostar "
+                       "nela leva o golpe); cinza = já passou. Raio = tamanho da bola. Osso = parte do corpo que leva a bola.");
+    bool b = g_bolas.load();
+    if (ImGui::Checkbox("Mostrar a bola de acerto na luta (F2)", &b)) g_bolas = b;
+    ImGui::SetItemTooltip("Desenha a bola de acerto por cima da luta, também com o painel fechado.\n"
+                          "Amarela = ainda vai acertar; vermelha = acertando agora; cinza = já passou.");
+    ImGui::SameLine();
+    if (ImGui::Button(ps2::pausado() ? "Continuar (F3)" : "Pausar (F3)")) ps2::pausar(!ps2::pausado());
+    ImGui::SetItemTooltip("Congela a luta para olhar o golpe com calma. O painel e a bola continuam funcionando.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!ps2::pausado());
+    if (ImGui::Button("Andar 1 quadro (F4)")) ps2::avancar_quadro();
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Com a luta pausada, anda um quadro do jogo por vez. F4 segurado anda sem parar, devagar.");
+    if (g_avancado) {
+        ImGui::SameLine();
+        ImGui::Checkbox("Conferir com a do jogo", &g_bola_jogo);
+        ImGui::SetItemTooltip("Desenha também, em azul, a bola que o próprio jogo calculou no quadro do acerto.");
+        ImGui::SameLine();
+        ImGui::Checkbox("Esqueleto", &g_esqueleto);
+        ImGui::SetItemTooltip("Desenha os ossos dos lutadores (pontos e linhas): serve para conferir se o desenho cai em cima do personagem.");
+    }
+    const Ultimo *u = ultimo_de(p.id);
+    Lutador l;
+    if (!u || !lutador_valido(u->obj, l) || l.id != p.id) {
+        ImGui::TextDisabled("Entre numa luta (modo treino) com o %s e faça um golpe: ele aparece aqui.", p.cod.c_str());
+        return;
+    }
+    const std::uint32_t golpes = r32(p.ficha + 0x3C), ng = r32(p.ficha + 0x38);
+    if (u->indice < 0 || static_cast<std::uint32_t>(u->indice) >= ng || !na_ram(golpes)) {
+        ImGui::TextDisabled("Não achei este golpe na lista do personagem.");
+        return;
+    }
+    const std::uint32_t fixo = golpes + 0x4C * static_cast<std::uint32_t>(u->indice);
+    const std::uint32_t vivo = u->golpe != fixo ? u->golpe : 0;
+    // o comando: nome e posicao
+    const std::uint32_t cmds = r32(p.ficha + 0x30), n = r32(p.ficha + 0x28);
+    int ci = -1;
+    if (na_ram(cmds) && u->comando >= cmds && (u->comando - cmds) % 0x54 == 0 && (u->comando - cmds) / 0x54 < n) ci = static_cast<int>((u->comando - cmds) / 0x54);
+    std::string nome;
+    if (ci >= 0 && p.id < 94) {
+        const std::uint32_t nomes = r32(kNomes + 4u * p.id);
+        if (nomes >= 0x8F3D00 && nomes <= 0x940000) nome = texto_em(r32(nomes + 4u * ci));
+    }
+    GolpeAgora g;
+    const bool agora = golpe_agora(l, g) && g.golpe == u->golpe;
+    ImGui::Text("Último golpe: %s%s comando #%d, golpe #%d, animação %s (%d quadros)", nome.c_str(), nome.empty() ? "" : " -", ci, u->indice, u->anim.c_str(),
+                u->quadros);
+    ImGui::TextDisabled("As mudanças valem na hora; \"Salvar\" guarda para as próximas sessões; \"Desfazer\" volta como era.");
+    // velocidade da animacao do golpe: golpe +0x06 (0x100 = normal)
+    {
+        const std::uint32_t q = r32(vivo ? vivo + 4 : fixo + 4);
+        float vel = static_cast<float>(q >> 16) / 256.0f;
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::DragFloat("Velocidade da animação", &vel, 0.01f, 0.1f, 4.0f, "%.2fx")) {
+            const std::uint32_t v = static_cast<std::uint32_t>(std::clamp(vel, 0.1f, 4.0f) * 256.0f + 0.5f);
+            gravar32(p.id, fixo + 4, vivo ? vivo + 4 : 0, (r32(fixo + 4) & 0xFFFFu) | (v << 16));
+        }
+        ImGui::SetItemTooltip("1.00x = normal. Mais alto = o movimento fica mais rápido.\nOs quadros do acerto contam o tempo do golpe, não a animação:\n"
+                              "depois de mudar a velocidade, confira de novo em que quadros ele machuca.");
+    }
+    for (int k = 0; k < 2; ++k) {
+        const std::uint32_t off = k ? 0x34u : 0x1Cu;
+        Acerto a;
+        if (!ler_acerto((vivo ? vivo : fixo) + off, a)) continue;
+        ImGui::PushID(k);
+        ImGui::SeparatorText(k ? "Segundo acerto (o golpe machuca duas vezes)" : "Quadros em que o golpe machuca");
+        faixa_de_quadros(p.id, fixo + off + 4, vivo ? vivo + off + 4 : 0, u->quadros, agora ? g.quadro : -1);
+        ImGui::SetNextItemWidth(160);
+        float raio = a.raio;
+        if (ImGui::DragFloat("Raio", &raio, 1.0f, 1.0f, 3000.0f, "%.0f")) gravarf(p.id, fixo + off + 8, vivo ? vivo + off + 8 : 0, raio);
+        ImGui::SetItemTooltip("Tamanho da bola de acerto.");
+        ImGui::SameLine();
+        escolha_osso(p.id, fixo + off + 0xC, vivo ? vivo + off + 0xC : 0);
+        ImGui::PopID();
+    }
+}
+
 void ui() {
     static std::vector<Personagem> lista;
     static int contagem = 0;
@@ -1245,6 +1777,14 @@ void ui() {
     }
     if (!aberta) g_aberto = false;
 
+    // ao abrir com F1 numa luta: ja escolhe quem esta lutando (se o escolhido nao estiver)
+    static bool abrir_golpe = false;
+    if (g_escolher_lutador.exchange(false) && !g_na_luta.empty()) {
+        bool esta = false;
+        for (const Lutador &l : g_na_luta) esta = esta || l.id == g_sel;
+        if (!esta) g_sel = g_na_luta.front().id;
+        abrir_golpe = true;
+    }
     const Personagem *p = nullptr;
     for (const Personagem &x : lista)
         if (x.id == g_sel) p = &x;
@@ -1258,6 +1798,19 @@ void ui() {
             if (ImGui::Selectable(r, x.id == g_sel)) g_sel = x.id;
         }
         ImGui::EndCombo();
+    }
+    // atalhos: um botao para cada personagem que esta na luta
+    for (const Lutador &l : g_na_luta) {
+        const std::string arq = texto_em(r32(l.ficha + 0x08), 24);
+        if (arq.size() < 4) continue;
+        ImGui::SameLine();
+        ImGui::PushID(static_cast<int>(l.obj));
+        const bool este = l.id == g_sel;
+        if (este) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.5f, 0.25f, 1.0f));
+        if (ImGui::SmallButton(arq.substr(1, 3).c_str())) g_sel = l.id;
+        if (este) ImGui::PopStyleColor();
+        ImGui::SetItemTooltip("Está na luta agora: clique para ver este personagem.");
+        ImGui::PopID();
     }
     ImGui::SameLine();
     ImGui::Checkbox("Só os que têm nome", &g_so_com_nome);
@@ -1306,6 +1859,11 @@ void ui() {
     }
 
     secao_habilidades(*p);
+    if (abrir_golpe) {
+        ImGui::SetNextItemOpen(true);
+        abrir_golpe = false;
+    }
+    secao_golpe_ao_vivo(*p);
     if (g_avancado) {
         secao_laboratorio(*p, lista);
     } else {
@@ -1445,10 +2003,13 @@ std::uint16_t g_controle = 0;
 } // namespace
 
 bool aberto() { return g_aberto.load(std::memory_order_relaxed); }
+bool desenhando() { return g_aberto.load(std::memory_order_relaxed) || g_bolas.load(std::memory_order_relaxed); }
+void alternar_bolas() { g_bolas = !g_bolas.load(); }
 
 void alternar() {
     const bool novo = !g_aberto.load();
     g_aberto = novo;
+    if (novo) g_escolher_lutador = true;
     if (!novo) por({Evento::Controle, 0, 0, 0, false, {}});
 }
 
@@ -1547,15 +2108,26 @@ ImDrawData *quadro(float w, float h) {
         }
         }
 
+    // com o painel fechado (so as bolas de acerto) o cursor fica com o jogo
+    io.MouseDrawCursor = g_aberto.load();
     ImGui::NewFrame();
     // um erro dentro do painel fecha o painel; o jogo continua
     ImGuiErrorRecoveryState estado;
     ImGui::ErrorRecoveryStoreState(&estado);
     try {
-        ui();
+        const bool bolas = g_bolas.load();
+        std::vector<Lutador> lut;
+        if (bolas || g_aberto.load()) {
+            lut = lutadores_na_luta();
+            acompanhar(lut);
+        }
+        g_na_luta = lut;
+        if (g_aberto.load()) ui();
+        if (bolas) desenhar_bolas(lut, w, h);
     } catch (...) {
         ImGui::ErrorRecoveryTryToRecoverState(&estado);
         g_aberto = false;
+        g_bolas = false;
         g_msg = "O painel teve um erro e foi fechado. Pode abrir de novo com F1.";
     }
     ImGui::Render();

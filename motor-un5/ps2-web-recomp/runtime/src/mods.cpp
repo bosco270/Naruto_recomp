@@ -4,6 +4,7 @@
 
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/system.hpp"
 #include "watch.hpp"
 
 #include <algorithm>
@@ -1081,7 +1082,64 @@ bool weapon_store(Cpu &c, std::uint32_t pc) {
     return true;
 }
 
+// Estudio de golpes (etapa 4): o objeto do lutador guarda a copia viva dos comandos e dos golpes
+// em espaco fixo (Kakashi: 48 comandos em +0x1154, golpes em +0x2114; o construtor so aponta a
+// ficha +0x30/+0x40 para la). Uma ficha do jogo cujas listas o estudio levou para a memoria extra
+// (e que podem ter crescido) ganha, na entrada da funcao que monta essas copias, um espaco proprio
+// na memoria extra, do tamanho das listas. Personagens portados (ficha ja na memoria extra) ficam
+// como estao.
+constexpr std::uint32_t kLiveBuild = 0x21C410;
+constexpr std::uint32_t kLiveStart = 0x3A00000, kLiveEnd = 0x3F00000;
+struct LiveRoom { std::uint32_t at = 0, size = 0; };
+std::map<std::uint32_t, LiveRoom> g_live_rooms;  // objeto do lutador -> espaco
+std::uint32_t g_live_next = kLiveStart;
+
+// lutadores da luta atual, para o painel (bola de acerto): uma luta nova comeca quando o anterior
+// foi visto ha mais de 10 s
+std::mutex g_lut_mx;
+std::vector<std::uint32_t> g_lutadores;
+std::uint64_t g_lut_quando = 0;
+
+void lembrar_lutador(std::uint32_t obj) {
+    const std::uint64_t agora = ps2::frame_count();
+    const std::lock_guard<std::mutex> lock(g_lut_mx);
+    if (agora > g_lut_quando + 600) g_lutadores.clear();
+    g_lut_quando = agora;
+    g_lutadores.erase(std::remove(g_lutadores.begin(), g_lutadores.end(), obj), g_lutadores.end());
+    g_lutadores.push_back(obj);
+    if (g_lutadores.size() > 8) g_lutadores.erase(g_lutadores.begin());
+}
+
+bool live_room(Cpu &c, std::uint32_t pc) {
+    if (pc != kLiveBuild) return false;
+    const std::uint32_t obj = c.r[4].w[0] & 0x1FFFFFFFu, desc = c.r[5].w[0] & 0x1FFFFFFFu;
+    lembrar_lutador(obj);
+    if (desc + 4 > kRamSize) return true;
+    const std::uint32_t ficha = rd32(desc) & 0x1FFFFFFFu;
+    if (!ficha || ficha + 0x50 > kRamSize || ficha >= kFreeStart) return true;
+    const std::uint32_t cmds = rd32(ficha + 0x2C) & 0x1FFFFFFFu, golpes = rd32(ficha + 0x3C) & 0x1FFFFFFFu;
+    if (cmds < kFreeStart && golpes < kFreeStart) return true;
+    const std::uint32_t n = rd32(ficha + 0x28), ng = rd32(ficha + 0x38);
+    if (n > 512 || ng > 2048) return true;
+    const std::uint32_t parte = (n * 0x54 + 15) & ~15u, need = (parte + ng * 0x4C + 0xFFF) & ~0xFFFu;
+    LiveRoom &r = g_live_rooms[obj];
+    if (r.size < need) {
+        if (g_live_next + need > kLiveEnd) {
+            std::fprintf(stderr, "[mods] estudio: sem memoria extra para as listas vivas do lutador\n");
+            return true;
+        }
+        r = {g_live_next, need};
+        g_live_next += need;
+    }
+    std::memset(g_ram + r.at, 0, r.size);
+    wr32(ficha + 0x30, r.at);
+    wr32(ficha + 0x40, r.at + parte);
+    std::fprintf(stderr, "[mods] estudio: lutador 0x%X com %u comandos e %u golpes em 0x%X\n", obj, n, ng, r.at);
+    return true;
+}
+
 bool on_probe(Cpu &c, std::uint32_t pc) {
+    if (live_room(c, pc)) return true;
     if (pc == kFileOpen) {
         scene_callers(c);
         return false;
@@ -1230,5 +1288,10 @@ void on_frame() {
 }
 
 void recarregar() { g_reload.store(true); }
+
+std::vector<std::uint32_t> lutadores() {
+    const std::lock_guard<std::mutex> lock(g_lut_mx);
+    return g_lutadores;
+}
 
 }

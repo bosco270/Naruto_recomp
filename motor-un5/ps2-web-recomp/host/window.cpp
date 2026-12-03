@@ -311,6 +311,11 @@ void poll() {
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) ps2::halt("window closed");
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F1 && !e.key.repeat) alternar_painel();
+        // F2: liga e desliga a bola de acerto por cima da luta (nao pega o controle)
+        else if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F2 && !e.key.repeat) ps2::painel::alternar_bolas();
+        // F3 pausa e continua a luta; F4 anda um quadro do jogo com ela pausada
+        else if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F3 && !e.key.repeat) ps2::pausar(!ps2::pausado());
+        else if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F4) ps2::avancar_quadro();
         else if (ps2::painel::aberto()) evento_painel(e);
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F9 && !e.key.repeat) ps2::arm_capture();
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F8 && !e.key.repeat) ps2::request_memory_snapshot();

@@ -13,6 +13,10 @@ namespace ps2::painel {
 
 bool aberto();
 void alternar();
+// Estudio de golpes (F2): a bola de acerto desenhada por cima da luta, com o painel aberto ou
+// fechado (o jogo continua recebendo o controle). desenhando() = painel aberto ou bolas ligadas.
+bool desenhando();
+void alternar_bolas();
 
 enum class Tecla : std::uint8_t {
     Tab, Esquerda, Direita, Cima, Baixo, PageUp, PageDown, Home, End, Enter, Escape, Backspace, Delete,

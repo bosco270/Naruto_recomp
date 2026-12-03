@@ -92,13 +92,31 @@ arquivos novos (o motor tira de lá arquivos que só o Master Mode usa, veja `kS
 ## Laboratório de golpes (golpes de outros personagens)
 
 O jogo só acha a animação de um golpe dentro do arquivo do próprio personagem (`2???bod1.ccs`).
-O laboratório coloca lá as animações que você escolher:
+O laboratório coloca lá as animações que você escolher, a partir da sua ISO:
 
-1. Escreva em `motor-un5\mods\laboratorio.txt`, uma linha por personagem: `kkw: ANM_pnrwkcn10`
-   (quem recebe, dois-pontos, os nomes das animações; o dono sai do nome: `pnrw` = Naruto Shippuden).
-2. Abra pelo `gravar-sessao.bat`: ele monta o arquivo sozinho a partir da sua ISO (só quando a receita muda).
-3. Na luta, F1 → coluna **Animação** de um golpe → escolha a animação (a busca aceita `nrw`, `pnc`...).
-   Vale na hora; o **Salvar** guarda para as próximas lutas (a receita precisa continuar na pasta).
+1. Na luta, F1 → botão **Trocar** de um golpe → escolha o golpe de outro personagem pelo nome.
+   Ou marque golpes em **Avançado → Laboratório**.
+2. O painel monta o arquivo em segundo plano (uns segundos); quando aparecer **Pronto**, volte para a
+   seleção e escolha o personagem de novo.
+3. **Voltar ao original** tira tudo do personagem, inclusive os golpes trazidos.
 
-Evite animações com clone (ex.: `ANM_pnrwkcn30`): elas usam o esqueleto do clone, que o outro não tem.
+Por baixo é o `kit-mods\laboratorio.py` com a receita `motor-un5\mods\laboratorio.txt`
+(`kkw: ANM_pnrwkcn10 ...`). Ele também roda ao abrir pelo `gravar-sessao.bat` e só remonta quem mudou.
+Golpes com clone, arma ou efeito chegam sem essa parte; os que não dá para levar aparecem em cinza.
 Na mão, para uma animação só: `python kit-mods\animacao.py --destino ... --origem ... --anim ... --saida ...`.
+
+## Estúdio de golpes (dentro do jogo)
+
+Para ver e ajustar o acerto de um golpe sem sair da luta (modo treino):
+
+1. **F2** liga a bola de acerto por cima da luta: amarela = o golpe ainda vai machucar, vermelha =
+   machucando agora (quem encostar nela leva o golpe), cinza = já passou.
+2. **F3** pausa e **F4** anda um quadro por vez, para olhar o golpe com calma.
+3. **F1 → Golpe ao vivo**: o último golpe feito aparece com a faixa de quadros da animação. Arraste na
+   faixa para escolher os quadros em que ele machuca; mude o **Raio** (tamanho da bola), o **Osso**
+   (parte do corpo que leva a bola) e a **Velocidade da animação**. Faça o golpe de novo para ver.
+4. **Salvar** grava tudo em `motor-un5\mods\golpes-<código>.patch`.
+
+Os quadros do acerto contam o tempo do golpe, não a animação: depois de mudar a velocidade, confira de
+novo em que quadros ele machuca. Hoje a bola é exata no Kakashi (base dos personagens novos); em alguns
+golpes de outros personagens ela ainda não aparece ou aparece atrasada.

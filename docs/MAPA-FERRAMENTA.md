@@ -143,8 +143,52 @@ na cópia para valer na hora, na ficha para valer na próxima luta; o "Salvar" g
 - O painel troca a posição do golpe na lista pronta (vale na hora) e o nome na ficha (vale na próxima
   luta e vai no Salvar). Teste 8: o 2º golpe do Kakashi com o Charging Kick do Naruto funcionou.
 
-Próximo: o motor montar o arquivo do personagem com os golpes extras escolhidos na seleção (hoje é o
-`kit-mods/animacao.py` na mão) e o painel copiar junto o registro do golpe (osso, quadros, alcance).
+Feito em 02/12: veja "A ferramenta hoje" logo abaixo.
+
+## A ferramenta hoje (02/12)
+
+**Modo simples e Avançado.** No simples aparecem nome, botões, dano, avanço, alcance e o botão
+**Trocar** em cada golpe de ○; a caixa **Avançado** mostra osso, quadros, animação e o Laboratório.
+
+**Trocar um golpe inteiro.** Os golpes de um comando vão do primeiro (+0x50) até o começo do próximo
+trecho da lista (o menor +0x50 maior que ele). A troca copia, posição por posição:
+- do golpe, as palavras +0x04..+0x48 (tipo, avanço, alcance, quadros, osso, segundo acerto);
+- o nome da animação na ficha (+0x48), só das animações próprias do dono (`ANM_p<cod>...`) e só quando
+  a posição não é usada por golpe de outro comando;
+- do comando, +0x24..+0x3C: dano, multiplicador e o tipo da ação com o alcance (o trás + ○ do
+  Shikamaru é tipo 5 com alcance 10000: lança o papel-bomba).
+Se a animação já está no arquivo do personagem, vale na hora; senão vai para o Laboratório.
+
+**O que dá para levar** (`mods\laboratorio-catalogo.txt`, feito uma vez pelo `laboratorio.py`): cada
+animação que usa mais que o esqueleto comum é marcada `clone` (esqueleto `2???bsn`), `objeto` (kunai,
+arma, efeito) ou `nao` (seção que o transplante não conhece, ex.: `pnrwpnc50`). O rastro do golpe
+(`?kiseki`) não conta. `hol` são os agarrões. O Shikamaru Shippuden tem dados fora das seções no
+modelo: o leitor pula para a próxima seção `0xCCCC`.
+
+**Montar com o jogo aberto.** O `gravar-sessao.bat` põe em `PS2_LAB` a linha do `laboratorio.py`; o
+painel roda essa linha em segundo plano (saída em `mods\laboratorio.log`) e, no fim, pede ao motor
+para reler a pasta de mods (`ps2::mods::recarregar`). Arquivo mudado ganha uma cópia nova numa área
+depois do fim do disco; arquivo que saiu devolve ao jogo o dele. O jogo pega na próxima vez que
+carrega o personagem (volta para a seleção). O `laboratorio.py` só remonta quem mudou
+(`laboratorio.feito`: uma linha por personagem), guarda os arquivos lidos da ISO em
+`mods\guardado\laboratorio\iso` e, para personagem portado, monta sempre sobre a cópia original em
+`mods\guardado\laboratorio`. Quem sai da receita volta ao original.
+
+**Área extra depois do disco.** As áreas do Master Mode encheram com 20 golpes em dois personagens. O
+motor aumenta o `DATA.CVM` em 256 MB ao abrir (o jogo pega o tamanho uma vez só e não lê além dele) e
+serve ali o que não cabe e as cópias recarregadas.
+
+**Voltar ao original.** Põe os valores do `golpes-<cod>.patch` de volta (de outro `.patch` dos mods, do
+executável ou do `.lutador`), renomeia o arquivo para `.off` e tira o personagem da receita.
+
+**Habilidades.** Jutsu 1 e 2 (`jutsus.txt`), especial (`especial-<cod>.patch`, os campos de
+`habilidades.ps1`) e item do L2 (`itens.txt`), para qualquer personagem. O motor relê os dois `.txt`
+e os `.patch` (inclusive os novos da pasta de mods) no quadro seguinte; uma escolha feita na tela
+Customize Jutsu do jogo continua valendo mais.
+
+**Pendente.** O Iruka com o trás + ○ do Shikamaru clássico faz o movimento, mas não lança o
+papel-bomba. O golpe do Shikamaru tem `0xFFF5` no lugar dos quadros de acerto; o código do Iruka (que
+veio do Kakashi) parece não tratar essa marca. O pra frente + ○ do Iruka lança: seguir esse caminho.
 
 ## O painel (como encaixa no motor)
 
@@ -183,4 +227,39 @@ nome próprio. Os outros idiomas têm a mesma tabela nos seus arquivos de texto.
 ## Fora da fase 1 (anotado para depois)
 
 - Desligar o ajudante também no modo batalha.
+- Painel só no modo treino.
+- Cor da aura dos buffs.
+- Completar os combos de personagem portado a partir do modelo (o Tobi tem 42 comandos; o Kakashi, 48).
+- Editor de animação quadro a quadro com a bola de acerto (testar antes o importador de CCS para Blender).
 - Visual e roupa.
+
+## Bola de acerto ao vivo (03/12, fotos do teste 5b)
+
+Rajada de fotos de 10 em 10 quadros com o Kakashi socando o Naruto no treino. Conferido: no quadro
+do acerto, a bola que o jogo calcula fica exatamente no osso do golpe (só x e altura).
+
+| Onde | O que é |
+|---|---|
+| `0x61989C` | ponteiro da câmera (`0xB3ECA0`, o mesmo em todas as sessões) |
+| câmera `+0x40` | matriz mundo → tela (ponto em linha × matriz, divide por w; tela do GS, centro 2048) |
+| câmera `+0x200` / `+0x210` | cantos da imagem: 1792,1824 e 2304,2272 (512 × 448) |
+| câmera `+0x274` | campo de visão (1.0 = 4:3, 0.75 = 16:9; já usado pelo modo 16:9) |
+| lutador `+0x30/+0x34/+0x38` | posição (x, profundidade, altura) |
+| lutador `+0x48` | para onde olha (+π/2 direita, −π/2 esquerda) |
+| lutador `+0x8C` | id do personagem; `+0x90..+0xCC` = cópia da ficha (+0xC8 golpes da ficha, +0xCC golpes vivos) |
+| lutador `+0x1C0` | quadro atual (short). É por ele que o acerto liga (o `+0x1EC` anda na velocidade do golpe) |
+| lutador `+0xB84` / `+0xB8C` | animações prontas (+0x00 → nome, +0x0C quantos quadros) / animação atual |
+| lutador `+0xA4C` | comando atual (cópia viva) |
+| lutador `+0xA50` | bloco de acerto do golpe atual = golpe + 0x1C (segundo bloco 0x18 depois). No fim da sequência aponta para o golpe 0x0000FFFF |
+| lutador `+0xC98` / `+0xCA0` | raio e lugar da bola que o jogo calculou (profundidade = 0) |
+| lutador `+0xE6C` | modelo: `+0x98` lista de ossos, `+0x9C` quantos; osso `+0x00` matriz no mundo (posição em +0x30), `+0x80` osso pai, `+0x90` → nome |
+
+Bloco de acerto: `+0x00` tipo (0x12 ataque, 0x28 sem acerto), `+0x04` quadros (início | fim<<16;
+0x8001 = sem acerto, 0xFFFF/0xFFFF = todos), `+0x08` raio, `+0x0C` → nome do osso ("" = corpo),
+`+0x10/+0x14` deslocamento (frente, altura). O golpe `+0x00` (parte baixa) é a animação que ele toca
+e `+0x06` a velocidade (0x100 = 1.0).
+
+O choque é no plano x/altura: a profundidade não conta. Os nomes de osso que os golpes usam são textos
+fixos do executável (`0x41C320` "l foot", `0x41C340` "l forearm", `0x41C380` "r finger0"...).
+
+No painel: seção "Golpe ao vivo" e tecla F2 (bola por cima da luta, painel aberto ou fechado).

@@ -19,6 +19,7 @@ Port nativo para **Windows x64** de *Naruto Shippuden: Ultimate Ninja 5* (PS2, v
 | Gráficos | 🟡 pequenos defeitos visuais nos personagens; filtro antitremulação do PS2 não reproduzido |
 | Master Mode (história) | ⚪ fora do foco |
 | Kit de mods | 🟡 em andamento: personagens portados de uma custom (Iruka, Tobi), janela de habilidades e retratos da seleção |
+| Estúdio de golpes (dentro do jogo) | 🟡 em andamento: painel F1 para mudar golpes, bola de acerto ao vivo (F2), pausa e quadro a quadro (F3/F4) |
 
 Detalhes e bugs conhecidos: [docs/ESTADO.md](docs/ESTADO.md). Para onde o projeto vai: [docs/ROTEIRO.md](docs/ROTEIRO.md). Painel de acompanhamento: [docs/painel.html](docs/painel.html).
 
@@ -34,6 +35,8 @@ Requisitos: Windows 10 ou 11 x64, placa de vídeo com Direct3D 12 ou Vulkan, cer
 O launcher confere a ISO e o executável do jogo por SHA-256 antes de liberar o botão. Saves e logs ficam em `%APPDATA%\NarutoNativeLauncher\`.
 
 **Controles do teclado:** setas = direcional · **Z** = ✕ · **X** = ◯ · **A** = ▢ · **S** = △ · **Q/W** = L1/R1 · **1/2** = L2/R2 · **Enter** = START · **Backspace** = SELECT · **F11** = tela cheia. Gamepads são reconhecidos automaticamente.
+
+**Ferramentas dentro do jogo:** **F1** = ferramenta de golpes · **F2** = bola de acerto · **F3** = pausa · **F4** = anda um quadro com a luta pausada. Detalhes em [motor-un5/README.md](motor-un5/README.md).
 
 > A primeira ISO validada pelo projeto tem um hash específico, registrado em `motor-un5\catalogo.ps1`. Uma ISO com o mesmo executável (`SLES_556.05`) mas hash diferente precisa ter o hash adicionado ao catálogo.
 

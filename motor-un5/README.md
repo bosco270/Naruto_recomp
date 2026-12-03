@@ -28,6 +28,22 @@ Código e scripts que geram o `ps2run.exe`, o executável nativo do jogo. A base
 2. `gravar-sessao.bat`: joga e grava. A resolução fica na linha `set "PS2_SCALE=2"`.
 3. Rode o `construir.bat` de novo depois de jogar: os programas VU1 novos são compilados e o jogo fica mais rápido.
 
+## Teclas dentro do jogo
+
+| Tecla | O que faz |
+| --- | --- |
+| **F1** (ou L3 + R3) | Ferramenta de golpes: dano, avanço, alcance, direção, troca de golpe, jutsus, especial e item. Aberto, o painel pega o controle |
+| **F2** | Bola de acerto por cima da luta (amarela = vai acertar, vermelha = acertando, cinza = já passou). Não pega o controle |
+| **F3** | Pausa e continua a luta |
+| **F4** | Com a luta pausada, anda um quadro do jogo (segurado, vai andando devagar) |
+| **F8** | Foto da memória (com `gravar-sessao-fotos.bat`), também com a luta pausada |
+| **F11** | Tela cheia |
+
+No F1, a seção **Golpe ao vivo** mostra o último golpe feito: arraste na faixa de quadros para escolher
+em que quadros ele machuca, mude o raio da bola, o osso e a velocidade da animação. Vale na hora;
+**Salvar** grava em `mods\golpes-<código>.patch`. Os endereços usados estão em
+[../docs/MAPA-FERRAMENTA.md](../docs/MAPA-FERRAMENTA.md).
+
 ## O que o `construir.bat` faz
 
 | Etapa | O quê |

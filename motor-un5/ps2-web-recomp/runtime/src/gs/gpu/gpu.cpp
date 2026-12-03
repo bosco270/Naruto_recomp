@@ -1010,8 +1010,8 @@ void submit(WGPUTextureView present_view = nullptr) {
         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
         wgpuRenderPassEncoderEnd(rp);
         wgpuRenderPassEncoderRelease(rp);
-        // ferramenta de golpes (F1): so desenha com o painel aberto
-        if (ps2::painel::aberto()) painel_desenhar(g_device, g_queue, enc, present_view, g_surface_format, g_surface_width, g_surface_height);
+        // ferramenta de golpes (F1) e bolas de acerto (F2): so desenha quando ligados
+        if (ps2::painel::desenhando()) painel_desenhar(g_device, g_queue, enc, present_view, g_surface_format, g_surface_width, g_surface_height);
     }
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
     wgpuQueueSubmit(g_queue, 1, &cmd);

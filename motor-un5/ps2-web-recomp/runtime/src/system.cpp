@@ -32,6 +32,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -325,6 +326,25 @@ void update_wide_screen() {
 }
 }
 
+// Estudio de golpes (03/12): pausar a luta e andar um quadro por vez (F3 pausa, F4 anda). Parado,
+// a emulacao espera aqui no fim do quadro; a imagem continua sendo apresentada (o painel e a bola de
+// acerto seguem funcionando). Um quadro do jogo na luta = 2 quadros da tela (a luta anda a 25/30 por s).
+namespace {
+std::atomic<bool> g_pausado{false};
+std::atomic<int> g_passos{0};  // quadros da tela que ainda podem andar com a luta pausada
+
+void esperar_pausa() {
+    while (g_pausado.load(std::memory_order_relaxed)) {
+        int n = g_passos.load();
+        if (n > 0 && g_passos.compare_exchange_weak(n, n - 1)) return;
+        take_snapshots();                                // F8 tambem vale parado (foto quadro a quadro)
+        if (g_options.on_vblank) g_options.on_vblank();  // apresenta de novo a mesma imagem
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+}
+}
+
+
 void vblank() {
     ++g_frames;
     watch::on_frame();
@@ -335,6 +355,7 @@ void vblank() {
     update_wide_screen();
     take_snapshots();
     if (g_options.on_vblank) g_options.on_vblank();
+    esperar_pausa();
     iop::sio2::flush_cards();
     if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
     if (!g_options.frames_dir.empty() && g_options.frame_every && g_frames % g_options.frame_every == 0) dump_frame();
@@ -782,6 +803,17 @@ bool parse_press(const std::string &spec, Press &press) {
 }
 
 void request_memory_snapshot() { g_snapshot_requests.fetch_add(1, std::memory_order_relaxed); }
+
+// estudio de golpes: pausa (F3) e quadro a quadro (F4); o laco fica em esperar_pausa()
+void pausar(bool sim) {
+    g_passos = 0;
+    g_pausado = sim;
+}
+bool pausado() { return g_pausado.load(std::memory_order_relaxed); }
+void avancar_quadro() {
+    if (!g_pausado.load()) return;
+    g_passos.fetch_add(2);
+}
 
 bool screen_wide() { return g_options.widescreen && g_screen_wide.load(std::memory_order_relaxed); }
 
