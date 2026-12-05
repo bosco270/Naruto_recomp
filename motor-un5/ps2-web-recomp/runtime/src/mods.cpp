@@ -317,6 +317,7 @@ void write_fighters() {
         // that; only a wiped area (its first bytes gone) is written again.
         if (f.written && std::memcmp(g_ram + f.load, f.data.data(), 16) == 0) continue;
         std::memcpy(g_ram + f.load, f.data.data(), f.data.size());
+        reaplicar_patches(f.load, f.load + static_cast<std::uint32_t>(f.data.size()));  // mudancas do painel na ficha
         std::fprintf(stderr, "[mods] dados de lutador do personagem %u %s\n", f.id, f.written ? "gravados de novo" : "carregados");
         f.written = true;
     }
@@ -1086,8 +1087,8 @@ bool weapon_store(Cpu &c, std::uint32_t pc) {
 // em espaco fixo (Kakashi: 48 comandos em +0x1154, golpes em +0x2114; o construtor so aponta a
 // ficha +0x30/+0x40 para la). Uma ficha do jogo cujas listas o estudio levou para a memoria extra
 // (e que podem ter crescido) ganha, na entrada da funcao que monta essas copias, um espaco proprio
-// na memoria extra, do tamanho das listas. Personagens portados (ficha ja na memoria extra) ficam
-// como estao.
+// na memoria extra, do tamanho das listas. Personagens portados (ficha ja na memoria extra) so ganham
+// quando as listas cresceram alem do espaco do objeto (aba Combo, 04/12).
 constexpr std::uint32_t kLiveBuild = 0x21C410;
 constexpr std::uint32_t kLiveStart = 0x3A00000, kLiveEnd = 0x3F00000;
 struct LiveRoom { std::uint32_t at = 0, size = 0; };
@@ -1116,11 +1117,14 @@ bool live_room(Cpu &c, std::uint32_t pc) {
     lembrar_lutador(obj);
     if (desc + 4 > kRamSize) return true;
     const std::uint32_t ficha = rd32(desc) & 0x1FFFFFFFu;
-    if (!ficha || ficha + 0x50 > kRamSize || ficha >= kFreeStart) return true;
+    if (!ficha || ficha + 0x50 > kRamSize) return true;
     const std::uint32_t cmds = rd32(ficha + 0x2C) & 0x1FFFFFFFu, golpes = rd32(ficha + 0x3C) & 0x1FFFFFFFu;
     if (cmds < kFreeStart && golpes < kFreeStart) return true;
     const std::uint32_t n = rd32(ficha + 0x28), ng = rd32(ficha + 0x38);
     if (n > 512 || ng > 2048) return true;
+    // personagem portado (ficha ja na memoria extra): so quando as listas nao cabem no objeto
+    // (48 comandos em +0x1154 e 186 golpes em +0x2114, como o Kakashi)
+    if (ficha >= kFreeStart && n * 0x54 <= 0x2114 - 0x1154 && ng * 0x4C <= 0x5870 - 0x2114) return true;
     const std::uint32_t parte = (n * 0x54 + 15) & ~15u, need = (parte + ng * 0x4C + 0xFFF) & ~0xFFFu;
     LiveRoom &r = g_live_rooms[obj];
     if (r.size < need) {

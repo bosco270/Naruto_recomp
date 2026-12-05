@@ -116,6 +116,18 @@ Para ver e ajustar o acerto de um golpe sem sair da luta (modo treino):
    faixa para escolher os quadros em que ele machuca; mude o **Raio** (tamanho da bola), o **Osso**
    (parte do corpo que leva a bola) e a **Velocidade da animação**. Faça o golpe de novo para ver.
 4. **Salvar** grava tudo em `motor-un5\mods\golpes-<código>.patch`.
+5. **Cortar e emendar a animação deste golpe** (no estúdio): escolha um trecho da animação ("do quadro
+   3 ao 9") e, se quiser, emende depois um trecho de outra animação do mesmo personagem. **Montar a
+   animação** grava na receita do Laboratório (`ANM_pkkwpnc10=ANM_pkkwpnc10[0-5]+ANM_pkkwpnc20[3-13]`) e
+   monta o arquivo com o jogo aberto; volte para a seleção e escolha o personagem de novo. Os quadros
+   do acerto acompanham o corte. **Voltar a animação original** desfaz. Por baixo é o
+   `kit-mods\anim_quadros.py` (os pedaços vêm sempre do arquivo original: editar de novo não acumula).
+6. **Árvore de combos** (botão no estúdio): todos os combos do personagem em árvore (no chão, no ar,
+   agarrões). Clique num golpe para abrir no estúdio. **+ Golpe novo depois deste** cria um golpe no
+   fim do combo (cópia de um que já vem ali; depois troque a animação e o acerto). **Comparar com outro
+   personagem** lista o que o modelo tem e este não; **Trazer** copia o golpe e os que vêm depois dele,
+   com as animações que faltarem. As listas crescem na memória extra do motor e o golpe novo vale
+   quando o personagem é escolhido de novo (Salvar já é feito sozinho).
 
 Os quadros do acerto contam o tempo do golpe, não a animação: depois de mudar a velocidade, confira de
 novo em que quadros ele machuca. Hoje a bola é exata no Kakashi (base dos personagens novos); em alguns

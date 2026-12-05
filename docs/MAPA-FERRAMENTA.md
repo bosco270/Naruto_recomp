@@ -263,3 +263,39 @@ O choque é no plano x/altura: a profundidade não conta. Os nomes de osso que o
 fixos do executável (`0x41C320` "l foot", `0x41C340` "l forearm", `0x41C380` "r finger0"...).
 
 No painel: seção "Golpe ao vivo" e tecla F2 (bola por cima da luta, painel aberto ou fechado).
+
+## Mapa do NarutimateModding (04/12)
+
+Os nomes dos campos do comando, do golpe, da ficha, do despertar e do gerente da luta foram revisados com o
+conhecimento publicado por Matheus Silva (zMath3usMSF). Resumo completo, com créditos e o que já conferimos:
+[ESTUDO-NARUTIMATE.md](ESTUDO-NARUTIMATE.md). Sem código copiado.
+
+Pontos novos no painel (04/12):
+- **Propriedades deste golpe** (árvore): vem depois de (`+0x18`), agarrão (`+0x11`), dano, recuo, chakra,
+  acertos, parada, alcance, efeitos, sons.
+- **Segura no agarrão** (ficha `+0x18`). O Tobi aponta para `OBJ_eff_dummy_tobhol0`, que não existe no modelo dele.
+- **Despertar**: aura (0–16), cor do corpo, bônus.
+- **Recomeçar a luta** (cena = 0x18, só no treino).
+- Bola de acerto: arrastar com o mouse muda o deslocamento (frente/cima); soltar numa junta troca o osso.
+
+## Descobertas de 05/12 (agarrão e despertar do Tobi)
+
+- **Lista de animações (ficha +0x44/+0x48):** as posições 70 a 77 são do jutsu e do especial (cha/chb). O jogo
+  só põe ali animações do arquivo do jutsu escolhido, então não servem para golpes novos. As vazias do meio o
+  jogo usa por número. A lista pronta fica no objeto do lutador (+0xEE0 até +0x1154): **cabem 157**. A
+  ferramenta agora faz a lista crescer no fim.
+- **Lutadores portados (`mods\*.lutador`):** os dados são gravados no primeiro quadro, depois das linhas 0 dos
+  patches. Antes de 05/12 as mudanças do painel na ficha deles se perdiam a cada sessão. Agora o motor
+  reaplica essas linhas.
+- **Código próprio de cada personagem:** ficha +0x1C aponta para 8 funções. As do Kakashi clássico tratam
+  certos comandos por número (0x2D1460 e 0x2D1CF0 conferem 4, 5, 6, 0x17, 0x19–0x1D, 0x20–0x22 e 0x24). No
+  agarrão que pegou (nº 36), ele **salta por cima do adversário e vira** em quadros fixos, e muda a reação de
+  quem apanha (0x2C). Um golpe copiado leva animação e acerto, mas **não esse código**: o Tobi agarra e
+  empurra para a frente.
+- **Segura no agarrão (ficha +0x18):** precisa ser o objeto que a animação do agarrão move
+  (OBJ_eff_dummy_xxxhol0). Na mão, o adversário segue o braço.
+- **Despertar:** o lutador conta as tentativas (+0x514/+0x594) e marca "despertado" em +0x534 e +0x8C4, com
+  o efeito em +0x8C8. No Tobi da custom a marca nunca liga. Suspeita: as funções próprias dele (ficha +0x1C:
+  só [1] e [2]) ou as posições 35 a 40 da lista de animações.
+- **Desempenho:** a linha `[ritmo]` do log mede o tempo entre quadros. Os engasgos vêm da entrega da imagem
+  (`gs_tela` na linha `[perf]`) nos cenários pesados, não dos mods (0,5 ms por quadro).

@@ -10,6 +10,14 @@ A receita fica em motor-un5/mods/laboratorio.txt, uma linha por personagem que r
 animação sai do próprio nome: ANM_pNRWxxxx = Naruto Shippuden). Na luta, o painel (F1) mostra
 essas animações na coluna "Animação" de cada golpe.
 
+Animação editada (estúdio de golpes, F1): troca o conteúdo de uma animação do personagem por
+pedaços de outras, cortados quadro a quadro, sem mudar o nome (o golpe continua achando ela):
+
+    kkw: ANM_pkkwpnc10=ANM_pkkwpnc10[0-5]+ANM_pnrwkck10[3-13]
+
+(os quadros 0 a 5 do próprio soco e depois os quadros 3 a 13 de um chute do Naruto). Os pedaços
+vêm sempre do arquivo original, então editar de novo não acumula.
+
 Roda sozinho no começo do gravar-sessao.bat e só refaz os arquivos quando a receita muda
 (mods/laboratorio.feito guarda a receita da última montagem). Na mão:
   python kit-mods/laboratorio.py motor-un5/mods "dump_iso/SUA.iso"
@@ -21,6 +29,7 @@ import hashlib, os, re, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from animacao import Ccs, transplantar, montar, compactar, situacao  # noqa: E402
 from cvm import iso_files, SECTOR  # noqa: E402
+import anim_quadros as quadros  # noqa: E402
 
 
 def ler_receita(caminho):
@@ -34,10 +43,67 @@ def ler_receita(caminho):
             sys.exit(f'laboratorio.txt linha {n}: use "kkw: ANM_pnrwkcn10 ..."')
         anims = m.group(2).split()
         for a in anims:
-            if not re.match(r'^ANM_p[0-9a-z]{3}\w+$', a):
+            if '=' in a:
+                ler_edicao(a, n)
+            elif not re.match(r'^ANM_p[0-9a-z]{3}\w+$', a):
                 sys.exit(f'laboratorio.txt linha {n}: "{a}" não parece um nome de animação (ANM_pXXX...)')
         receita.setdefault(m.group(1).lower(), []).extend(anims)
     return receita
+
+
+def ler_edicao(item, n=0):
+    """'ANM_alvo=ANM_a[0-5]+ANM_b[3-13]' -> (alvo, [(anim, primeiro, ultimo), ...])"""
+    alvo, _, resto = item.partition('=')
+    if not re.match(r'^ANM_\w+$', alvo):
+        sys.exit(f'laboratorio.txt linha {n}: "{alvo}" não parece um nome de animação')
+    partes = []
+    for pedaco in resto.split('+'):
+        m = re.fullmatch(r'(ANM_p[0-9a-z]{3}\w*)\[(\d+)-(\d+)\]', pedaco)
+        if not m or int(m.group(2)) > int(m.group(3)):
+            sys.exit(f'laboratorio.txt linha {n}: "{pedaco}" deveria ser como ANM_pkkwpnc10[0-5]')
+        partes.append((m.group(1), int(m.group(2)), int(m.group(3))))
+    return alvo, partes
+
+
+def arquivos_da_receita(destino, itens):
+    """Arquivos de personagem que a linha usa (o do próprio e os de onde vêm as animações)."""
+    quero = {f'2{destino}bod1'}
+    for item in itens:
+        if '=' in item:
+            quero.update(f'2{a[5:8]}bod1' for a, _, _ in ler_edicao(item)[1])
+        else:
+            quero.add(f'2{item[5:8]}bod1')
+    return quero
+
+
+def secao_anim(ccs, anim):
+    """(posição, corpo) da seção de quadros (0xCCCC0700) da animação no arquivo."""
+    alvo = {i for i, (n, _) in enumerate(ccs.names) if n == anim.encode()}
+    achou = None
+    for k, off, b in ccs.secs:
+        if k == 0xCCCC0700 and struct.unpack_from('<I', b, 0)[0] in alvo:
+            achou = (off, b)
+    if achou is None:
+        raise SystemExit(f'{anim} não tem animação neste arquivo')
+    return achou
+
+
+def editar(data, destino, item, arqs):
+    """Troca os quadros da animação alvo pelos pedaços pedidos (lidos dos arquivos originais)."""
+    alvo_nome, partes = ler_edicao(item)
+    dst = Ccs(data)
+    off, corpo = secao_anim(dst, alvo_nome)
+    alvo = quadros.ler(corpo)
+    pedacos = []
+    for anim, i0, i1 in partes:
+        src = Ccs(arqs[f'2{anim[5:8]}bod1'])
+        _, b = secao_anim(src, anim)
+        pedacos.append((quadros.ler(b), lambda i, s=src: s.nome(i)[0], i0, i1))
+    novo = quadros.escrever(quadros.compor(alvo, lambda i: dst.nome(i)[0], pedacos))
+    secao = struct.pack('<II', 0xCCCC0700, len(novo) // 4) + novo
+    total = struct.unpack_from('<I', novo, 4)[0]
+    print(f'[laboratorio] {destino}: {alvo_nome} editada ({total} quadros)')
+    return bytes(data[:off]) + secao + bytes(data[off + 8 + len(corpo):])
 
 
 def arquivos_da_iso(iso, quero):
@@ -139,9 +205,11 @@ def catalogar(mods, iso):
     print(f'[laboratorio] {saida}: {len(arqs)} personagens')
 
 
-def montar_um(mods, destino, anims, arqs, avisos):
+def montar_um(mods, destino, itens, arqs, avisos):
     dst = Ccs(arqs[f'2{destino}bod1'])
     secoes, arquivos, nomes = bytearray(), [], []
+    anims = [a for a in itens if '=' not in a]
+    edicoes = [a for a in itens if '=' in a]
     for anim in anims:
         if any(n == anim.encode() for n, _ in dst.names):
             continue
@@ -159,10 +227,16 @@ def montar_um(mods, destino, anims, arqs, avisos):
         arquivos += fl
         nomes += nm
     saida = os.path.join(mods, f'2{destino}bod1.ccs')
-    data = montar(dst, secoes, arquivos, nomes)
+    data = montar(dst, secoes, arquivos, nomes) if secoes else bytes(dst.d)
+    for item in edicoes:  # uma edição com problema não derruba as outras
+        try:
+            data = editar(data, destino, item, arqs)
+        except (SystemExit, Exception) as e:
+            print(f'[laboratorio] AVISO: {item.partition("=")[0]} não foi editada: {e}')
+            avisos.append(f'{destino}: {item.partition("=")[0][4:]} não foi editada ({e})')
     with open(saida, 'wb') as f:
         f.write(compactar(data, f'2{destino}bod1.tmp'))
-    print(f'[laboratorio] {saida}: {len(anims)} golpe(s) extra(s), {len(data) - len(dst.d):+d} bytes')
+    print(f'[laboratorio] {saida}: {len(anims)} golpe(s) extra(s), {len(edicoes)} animação(ões) editada(s), {len(data) - len(dst.d):+d} bytes')
 
 
 def ler_feito(feito):
@@ -228,9 +302,8 @@ def main():
         print('[laboratorio] receita sem mudanca: nada a montar')
     else:
         quero = set()
-        for destino, anims in mudou.items():
-            quero.add(f'2{destino}bod1')
-            quero.update(f'2{a[5:8]}bod1' for a in anims)
+        for destino, itens in mudou.items():
+            quero.update(arquivos_da_receita(destino, itens))
         # personagens portados (Iruka, Tobi...) não estão na ISO: a base é o arquivo deles na pasta mods,
         # guardado intacto em mods/guardado/laboratorio na primeira vez (para não montar em cima de uma montagem)
         arqs = {}

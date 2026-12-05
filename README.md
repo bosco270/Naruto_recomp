@@ -73,6 +73,7 @@ O jeito mais simples de ajudar é jogar e reportar problemas com detalhes. Para 
 
 - **[ps2-web-recomp](https://github.com/snuri00/ps2-web-recomp)**, de Samir Nuri (MIT): recompilador e runtime do PS2 em que o motor se baseia.
 - **Naruto Native Launcher**, projeto original para macOS (MIT, "Naruto Native Launcher contributors"): conferência de ISO, catálogo de motores e as medições da [pesquisa técnica](docs/PESQUISA.md).
+- **[NarutimateModding](https://github.com/zMath3usMSF)**, de Matheus Silva: mapas de campos dos golpes, combos, despertar e da luta usados como referência no estúdio de golpes ([estudo](docs/ESTUDO-NARUTIMATE.md); nenhum código copiado).
 - **[Play!](https://github.com/jpd002/Play-)** (BSD 2-clause): tabelas do decodificador MPEG usadas pelo runtime.
 - [SDL2](https://libsdl.org), [wgpu-native](https://github.com/gfx-rs/wgpu-native) e [llvm-mingw](https://github.com/mstorsjo/llvm-mingw).
 

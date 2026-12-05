@@ -332,8 +332,11 @@ void update_wide_screen() {
 namespace {
 std::atomic<bool> g_pausado{false};
 std::atomic<int> g_passos{0};  // quadros da tela que ainda podem andar com a luta pausada
+std::atomic<int> g_lento{1};   // camera lenta: 1 = normal, 2 = metade, 4 = um quarto
 
 void esperar_pausa() {
+    const int lento = g_lento.load(std::memory_order_relaxed);
+    if (lento > 1 && !g_pausado.load(std::memory_order_relaxed)) std::this_thread::sleep_for(std::chrono::milliseconds(20 * (lento - 1)));
     while (g_pausado.load(std::memory_order_relaxed)) {
         int n = g_passos.load();
         if (n > 0 && g_passos.compare_exchange_weak(n, n - 1)) return;
@@ -345,10 +348,43 @@ void esperar_pausa() {
 }
 
 
+// Medida de desempenho (05/12): a cada 250 quadros da tela (5 s no PAL) uma linha [ritmo] no log:
+// tempo medio e pior entre dois quadros (o alvo e 20 ms no PAL), quantos passaram de 25 ms e quanto
+// disso foi gasto nos mods. Custa duas leituras de relogio por quadro.
+namespace {
+struct Ritmo {
+    using relogio = std::chrono::steady_clock;
+    relogio::time_point antes{};
+    double soma = 0, pior = 0, mods = 0;
+    int n = 0, lentos = 0;
+};
+Ritmo g_ritmo;
+void medir_ritmo(double ms_mods) {
+    using relogio = Ritmo::relogio;
+    const relogio::time_point agora = relogio::now();
+    Ritmo &r = g_ritmo;
+    if (r.antes != relogio::time_point{} && !g_pausado.load(std::memory_order_relaxed) && g_lento.load(std::memory_order_relaxed) == 1) {
+        const double ms = std::chrono::duration<double, std::milli>(agora - r.antes).count();
+        r.soma += ms;
+        r.pior = std::max(r.pior, ms);
+        r.mods += ms_mods;
+        r.lentos += ms > 25.0;
+        if (++r.n == 250) {
+            std::fprintf(stderr, "[ritmo] quadro %llu: media %.1f ms, pior %.1f ms, %d acima de 25 ms, mods %.2f ms\n",
+                         static_cast<unsigned long long>(g_frames), r.soma / r.n, r.pior, r.lentos, r.mods / r.n);
+            r = Ritmo{};
+        }
+    }
+    g_ritmo.antes = agora;
+}
+}
+
 void vblank() {
     ++g_frames;
     watch::on_frame();
+    const auto t0 = std::chrono::steady_clock::now();
     mods::on_frame();
+    medir_ritmo(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     time_frames();
     apply_presses();
     apply_patches(false);
@@ -802,6 +838,14 @@ bool parse_press(const std::string &spec, Press &press) {
     return true;
 }
 
+// Os dados de um lutador portado (mods\*.lutador) sao gravados na memoria no primeiro quadro, depois
+// das linhas 0 dos patches: as linhas 0 que caem nessa area (mudancas do painel na ficha do personagem)
+// sao escritas de novo aqui, senao se perdiam a cada sessao nova (05/12).
+void reaplicar_patches(std::uint32_t de, std::uint32_t ate) {
+    for (const Patch &p : g_options.patches)
+        if (p.place == 0 && p.address >= de && p.address < ate) write_patch(p);
+}
+
 void request_memory_snapshot() { g_snapshot_requests.fetch_add(1, std::memory_order_relaxed); }
 
 // estudio de golpes: pausa (F3) e quadro a quadro (F4); o laco fica em esperar_pausa()
@@ -814,6 +858,8 @@ void avancar_quadro() {
     if (!g_pausado.load()) return;
     g_passos.fetch_add(2);
 }
+void definir_lento(int vezes) { g_lento = std::clamp(vezes, 1, 8); }
+int lento() { return g_lento.load(std::memory_order_relaxed); }
 
 bool screen_wide() { return g_options.widescreen && g_screen_wide.load(std::memory_order_relaxed); }
 

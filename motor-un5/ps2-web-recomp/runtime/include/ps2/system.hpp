@@ -103,10 +103,15 @@ bool halted();
 bool screen_wide();
 // F8 com PS2_FOTOS=pasta: grava a memoria do EE no fim do quadro atual (estudo do jogo).
 void request_memory_snapshot();
+// escreve de novo as linhas 0 dos patches que caem em [de, ate) (depois de gravar um lutador portado)
+void reaplicar_patches(std::uint32_t de, std::uint32_t ate);
 // Estudio de golpes: pausa a luta (F3) e anda um quadro do jogo por vez (F4). Qualquer thread.
 void pausar(bool sim);
 bool pausado();
 void avancar_quadro();
+// camera lenta da luta: 1 = normal, 2 = metade, 4 = um quarto
+void definir_lento(int vezes);
+int lento();
 const std::string &halt_reason();
 std::uint64_t frame_count();
 // Starts a PS2_CAPTURE=tecla capture (F9 in the game window).
